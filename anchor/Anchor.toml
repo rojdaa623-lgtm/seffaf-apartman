@@ -1,0 +1,22 @@
+skip_local_validator = true
+
+[toolchain]
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+seffaf_apartman = "GdXMRqP1fFbgaLWX7a9pmXtZJvumWGK6vngRn2B5U9UV"
+
+[programs.devnet]
+seffaf_apartman = "GdXMRqP1fFbgaLWX7a9pmXtZJvumWGK6vngRn2B5U9UV"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "cargo test"
+
+[hooks]

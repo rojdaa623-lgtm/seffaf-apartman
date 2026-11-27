@@ -1,0 +1,24 @@
+# Gizli ayarlar ve anahtarlar: ASLA GitHub'a gitmez
+.env
+.env.*
+!.env.example
+*.key
+id.json
+*-keypair.json
+
+# Otomatik oluşan klasörler
+node_modules/
+target/
+.next/
+.anchor/
+test-ledger/
+dist/
+out/
+
+# Sistem dosyaları
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Kisisel yapilacaklar listesi
+DEVAM.md
