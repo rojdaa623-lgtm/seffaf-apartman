@@ -7,7 +7,7 @@
 
 | | |
 |---|---|
-| Live demo | `TODO: Vercel URL` |
+| Live demo | https://seffaf-apartman.vercel.app |
 | Program (devnet) | [`GdXMRqP1fFbgaLWX7a9pmXtZJvumWGK6vngRn2B5U9UV`](https://explorer.solana.com/address/GdXMRqP1fFbgaLWX7a9pmXtZJvumWGK6vngRn2B5U9UV?cluster=devnet) |
 | Pitch deck | `TODO: link` |
 | Demo video | `TODO: link` |

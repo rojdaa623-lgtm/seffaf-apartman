@@ -1,28 +1,15 @@
 {
-  "name": "seffaf_apartman",
-  "logo": "https://solana.com/src/img/branding/solanaLogoMark.png",
-  "description": "A fresh Anchor program!",
-  "notification": "Remember to review and publish this metadata with `anchor program deploy --security-metadata` once the contents are accurate.",
-  "sdk": "https://github.com/your-sdk",
-  "project_url": "https://github.com/your-project/",
+  "name": "Şeffaf Apartman",
+  "description": "Apartment dues vault on Solana: funds leave only with majority approval of flat owners.",
+  "project_url": "https://seffaf-apartman.vercel.app",
   "contacts": [
-    "email:security@example.com",
-    "discord:MyProgram#1234",
-    "twitter:@MyProgram"
+    "link:https://github.com/rojdaa623-lgtm/seffaf-apartman/issues"
   ],
-  "policy": "https://example.com/security-policy",
+  "policy": "https://github.com/rojdaa623-lgtm/seffaf-apartman/blob/main/README.md#threat-model",
   "preferred_languages": [
     "en",
-    "de"
+    "tr"
   ],
-  "encryption": "https://example.com/pgp-key",
-  "source_code": "https://github.com/your-source-code/",
-  "source_release": "v0.1.0",
-  "source_revision": "abc123def456",
-  "auditors": [
-    "Audit Firm A",
-    "Security Researcher B"
-  ],
-  "acknowledgements": "https://example.com/security-acknowledgements",
+  "source_code": "https://github.com/rojdaa623-lgtm/seffaf-apartman",
   "version": "0.1.0"
 }
