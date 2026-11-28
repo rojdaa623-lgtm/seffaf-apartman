@@ -1382,8 +1382,9 @@ function AddressLink({ address, label }: { address: PublicKey; label?: string })
 
 /**
  * The shared vault on-chain: a token account owned by the program's PDA. Shows what everyone may
- * verify (address, owner, balance, total dues, number of flats) but not what each neighbour paid
- * or which wallet they use: like the votes, individual payments stay private to each flat.
+ * verify (address, owner, balance, total dues, number of flats). Like the votes, the app doesn't list
+ * what each neighbour paid or which wallet they use; on-chain, Flat accounts are public, as
+ * everything on Solana.
  */
 function VaultCard({ state, demo }: { state: ChainState; demo: Demo }) {
   const paid = state.flats.reduce((s, f) => s + f.totalPaid, 0);
@@ -1441,7 +1442,8 @@ function VaultCard({ state, demo }: { state: ChainState; demo: Demo }) {
             <Icon name="users" className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
               Each flat is bound in the contract to its resident&apos;s own wallet, and only that wallet can vote for it.
-              What each neighbour paid stays private; everyone can check the total.
+              The app doesn&apos;t list what each neighbour paid. Like everything on Solana, the flat accounts
+              themselves are public on-chain.
             </span>
           </p>
         </div>
