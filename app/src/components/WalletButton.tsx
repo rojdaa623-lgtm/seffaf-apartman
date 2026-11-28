@@ -234,12 +234,14 @@ export default function WalletButton(props: {
       )}
 
       {pickerOpen && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/40 p-4" onClick={() => setPickerOpen(false)}>
+        // Scrollable overlay with a centred box: on short screens the whole picker stays reachable.
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40" onClick={() => setPickerOpen(false)}>
+          <div className="flex min-h-full items-center justify-center p-4">
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="wallet-picker-title"
-            className="max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl"
+            className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -314,6 +316,7 @@ export default function WalletButton(props: {
               flat&apos;s owner and opens the matching page. Your private key never leaves your wallet, and the app pays
               the network fees.
             </p>
+          </div>
           </div>
         </div>
       )}

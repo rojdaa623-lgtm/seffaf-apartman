@@ -1409,6 +1409,18 @@ function TransactionsCard(props: {
   );
 }
 
+/** The open wallet-change proposal for a flat: active on-chain, not rejected by the votes, not expired. */
+function openWalletChange(state: ChainState, flatNo: number): ProposalView | undefined {
+  return state.proposals.find(
+    (p) =>
+      p.status === "active" &&
+      p.kind.type === "changeWallet" &&
+      p.kind.flatNo === flatNo &&
+      p.no <= state.totalFlats - state.threshold &&
+      state.fetchedAt <= p.deadline,
+  );
+}
+
 /** Short address that links to Solana Explorer. */
 function AddressLink({ address, label }: { address: PublicKey; label?: string }) {
   return (
@@ -1431,8 +1443,7 @@ function AddressLink({ address, label }: { address: PublicKey; label?: string })
  */
 function VaultFlatsCard({ state, demo, me }: { state: ChainState; demo: Demo; me: PublicKey | null }) {
   const paid = state.flats.reduce((s, f) => s + f.totalPaid, 0);
-  const pending = (flatNo: number) =>
-    state.proposals.find((p) => p.status === "active" && p.kind.type === "changeWallet" && p.kind.flatNo === flatNo);
+  const pending = (flatNo: number) => openWalletChange(state, flatNo);
   return (
     <Card>
       <CardHeader
@@ -1534,9 +1545,7 @@ function ChangeWalletCard(props: {
   const { state, flatNo, busy, onPropose } = props;
   const [address, setAddress] = useState("");
   const current = state.flats.find((f) => f.no === flatNo)?.owner;
-  const open = state.proposals.find(
-    (p) => p.status === "active" && p.kind.type === "changeWallet" && p.kind.flatNo === flatNo,
-  );
+  const open = openWalletChange(state, flatNo);
   let target: PublicKey | null = null;
   let error = "";
   if (address.trim()) {
