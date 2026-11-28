@@ -775,7 +775,8 @@ function NewPaymentCard(props: {
   const [description, setDescription] = useState<string>("");
 
   const hashHex = hash ? toHex(hash) : "";
-  const duplicate = !!hashHex && proposals.some((p) => p.receiptHash === hashHex);
+  const usedIn = hashHex ? proposals.find((p) => p.receiptHash === hashHex) : undefined;
+  const duplicate = !!usedIn;
   const toManager = recipient === demo.manager.publicKey.toBase58();
   const amountKurus = Math.round(parseFloat(amount.replace(",", ".")) * KURUS) || 0;
   const tooMuch = amountKurus > vault;
@@ -910,8 +911,11 @@ function NewPaymentCard(props: {
         <div className="space-y-3">
           {aiMsg && <p className="rounded-lg bg-slate-100 p-3 text-sm text-slate-700">{aiMsg}</p>}
           {ai && <AiSummary info={ai} />}
-          {duplicate && (
-            <Warn>This receipt was already used in a proposal. The same receipt can&apos;t be paid twice.</Warn>
+          {usedIn && (
+            <Warn>
+              Not allowed: this receipt was already used in proposal #{usedIn.id}. The same receipt can&apos;t be
+              submitted or paid twice. Choose a different receipt.
+            </Warn>
           )}
 
           <Field label="Pay to">
@@ -1050,6 +1054,11 @@ function ProposalsList(props: {
           const expired = now > p.deadline;
           const isMine = roleKeypair && p.proposer.equals(roleKeypair.publicKey);
           const toManager = p.kind.type === "payment" && p.kind.recipient.equals(state.manager);
+          // Same receipt as an earlier payment proposal (e.g. submitted without this app).
+          const duplicateOf =
+            p.kind.type === "payment"
+              ? state.proposals.find((q) => q.kind.type === "payment" && q.id < p.id && q.receiptHash === p.receiptHash)
+              : undefined;
           return (
             <article key={p.address.toBase58()} className="rounded-xl border border-slate-200 p-4">
               <div className="flex flex-wrap items-start gap-4">
@@ -1077,6 +1086,12 @@ function ProposalsList(props: {
                   </h3>
                   <p className="text-sm text-slate-600">{p.description}</p>
                   {toManager && <Warn>The recipient of this payment is the manager themselves.</Warn>}
+                  {duplicateOf && (
+                    <Warn>
+                      Duplicate receipt: the same receipt was already used in proposal #{duplicateOf.id}. Approving is
+                      blocked here; residents should reject it.
+                    </Warn>
+                  )}
                   {stored?.info?.warnings?.map((w, i) => (
                     <p key={i} className="mt-1 text-xs text-amber-800">
                       ⚠ AI warning: {w}
@@ -1095,7 +1110,8 @@ function ProposalsList(props: {
                       <>
                         <button
                           onClick={() => onVote(p, true)}
-                          disabled={!!busy}
+                          disabled={!!busy || !!duplicateOf}
+                          title={duplicateOf ? "This receipt was already used in another proposal" : undefined}
                           className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
                         >
                           Approve

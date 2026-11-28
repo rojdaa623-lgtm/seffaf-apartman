@@ -114,6 +114,7 @@ scripts/dev.sh                     local validator (program preloaded) + dev ser
 | Voting for someone else's flat | Signer must equal `flat.owner` | `cannot_vote_for_someone_elses_flat` |
 | Spending without a receipt | `Payment` requires non-zero `receipt_hash` | `payment_proposal_without_receipt_is_rejected` |
 | Receipt swapped after approval | SHA-256 of the image is stored on-chain at proposal time; anyone can hash the original and compare | — |
+| Same receipt submitted twice | The app blocks a receipt whose hash was already used, and flags a duplicate proposal with approval disabled. **Known gap:** the program itself does not yet enforce hash uniqueness, and a re-photographed receipt has a new hash. Planned: a receipt PDA seeded by the hash, and e-Arşiv QR / invoice-number (ETTN) checks | — |
 | Overspending / two proposals draining the vault | Balance check at create **and** execute | `payment_fails_if_vault_is_short_at_execution` |
 | Old wallet keeps voting after a lost phone | `ChangeWallet` via vote; old key rejected afterwards | `wallet_change_requires_vote` |
 
