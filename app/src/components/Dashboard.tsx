@@ -251,7 +251,7 @@ export default function Dashboard() {
     if (!demo) return;
     try {
       const p = programFor(demo.manager);
-      const decode = <T,>(name: "Apartment" | "Flat" | "Proposal" | "VoteRecord", data: Buffer): T =>
+      const decode = <T,>(name: "apartment" | "flat" | "proposal" | "voteRecord", data: Buffer): T =>
         p.coder.accounts.decode<T>(name, data);
       const flatPdas = Array.from({ length: flatCount(demo) }, (_, i) => pda.flat(demo.apartment, i + 1));
       const [aptInfo, vaultInfo, ...flatInfos] = await connection.getMultipleAccountsInfo([
@@ -260,12 +260,12 @@ export default function Dashboard() {
         ...flatPdas,
       ]);
       if (!aptInfo || !vaultInfo) throw new Error("Account does not exist");
-      const apt = decode<ApartmentAccount>("Apartment", aptInfo.data);
+      const apt = decode<ApartmentAccount>("apartment", aptInfo.data);
       const vaultBalance = Number(unpackAccount(demo.vault, vaultInfo).amount);
       const flats: FlatView[] = flatInfos
         .map((info, i) => {
           if (!info) return null;
-          const f = decode<FlatAccount>("Flat", info.data);
+          const f = decode<FlatAccount>("flat", info.data);
           return { no: i + 1, owner: f.owner, totalPaid: Number(f.totalPaid.toString()) };
         })
         .filter((x): x is FlatView => x !== null);
@@ -282,7 +282,7 @@ export default function Dashboard() {
       const proposals: ProposalView[] = propInfos
         .map((info, i) => {
           if (!info) return null;
-          const acc = decode<ProposalAccount>("Proposal", info.data);
+          const acc = decode<ProposalAccount>("proposal", info.data);
           const k = acc.kind;
           let kind: ProposalKindView;
           if (k.payment) {
@@ -302,7 +302,7 @@ export default function Dashboard() {
           }
           const st = acc.status as Record<string, unknown>;
           const voteInfo = voteInfos[i];
-          const vote = voteInfo ? decode<VoteAccount>("VoteRecord", voteInfo.data) : null;
+          const vote = voteInfo ? decode<VoteAccount>("voteRecord", voteInfo.data) : null;
           return {
             address: propPdas[i],
             id: Number(acc.id.toString()),
