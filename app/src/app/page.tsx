@@ -321,7 +321,7 @@ function TryIt() {
     ["Set up", "One click builds a 5-flat building with demo accounts (≈ 1 minute)."],
     ["Add an invoice", "Connect as the Manager and add the sample receipt as a payment proposal."],
     ["Vote", "Connect as Flat 1, 2 and 3 and approve. Watch the bar cross the line."],
-    ["Pay & check", "As the Manager, pay the supplier. It appears under Completed transactions with its date and amount."],
+    ["Pay & check", "As the Manager, pay the supplier. The vault balance drops and the closed proposal shows who was paid."],
     ["Try to cheat", "As the Manager, try to empty the vault or add a fake flat. Both are rejected."],
   ];
   return (

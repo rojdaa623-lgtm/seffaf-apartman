@@ -19,7 +19,6 @@ import {
   Transaction,
   connection,
   explainError,
-  explorerTx,
   formatTry,
   getOrCreateAssociatedTokenAccount,
   KURUS,
@@ -48,7 +47,6 @@ import { Badge, Button, Card, CardHeader, EmptyState, Icon, IconName, IconTile, 
 import WalletButton from "./WalletButton";
 import { ConnectedWallet, demoWallet, rememberWallet, shortAddress } from "@/lib/wallets";
 import { proposalRentRefund, sendSponsored, voteRentRefund } from "@/lib/sponsor";
-import { VaultTx, fetchVaultHistory } from "@/lib/history";
 import { makeSampleReceipt } from "@/lib/sampleReceipt";
 import {
   Check,
@@ -194,8 +192,6 @@ export default function Dashboard() {
   // The component only runs in the browser (ssr: false), so localStorage can be read up front.
   const [demo, setDemo] = useState<Demo | null>(() => loadDemo());
   const [state, setState] = useState<ChainState | null>(null);
-  const [history, setHistory] = useState<VaultTx[] | null>(null);
-  const [historyError, setHistoryError] = useState(false);
   const [netError, setNetError] = useState<string | null>(null);
   const [notice, setNotice] = useState<LogEntry | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -245,7 +241,6 @@ export default function Dashboard() {
 
   // Read the current state from the chain in two requests (the public test network rate-limits
   // bursts): 1) apartment + vault + every flat, 2) every proposal + this flat's vote records.
-  const polls = useRef(0);
   const failures = useRef(0);
   const refresh = useCallback(async () => {
     if (!demo) return;
@@ -332,20 +327,6 @@ export default function Dashboard() {
       });
       failures.current = 0;
       setNetError(null);
-
-      // Completed transactions of the vault: on the first read and then every 4th one (~40 s).
-      if (polls.current++ % 4 === 0) {
-        const showHistory = (h: VaultTx[]) => {
-          setHistory(h);
-          setHistoryError(false);
-        };
-        fetchVaultHistory(demo.vault, showHistory)
-          .then(showHistory)
-          .catch((e) => {
-            console.warn("Vault history:", e);
-            setHistoryError(true); // the next round retries
-          });
-      }
 
       // Fetch receipt previews this browser doesn't have from the server.
       const toAsk = proposals
@@ -475,7 +456,6 @@ export default function Dashboard() {
     }
     setDemo(null);
     setState(null);
-    setHistory(null);
     setReceipts({});
     verifiedRef.current = {};
     setVerified({});
@@ -766,19 +746,6 @@ export default function Dashboard() {
         onCancel={cancel}
       />
     );
-  const transactions = (title?: string) =>
-    demo &&
-    state && (
-      <TransactionsCard
-        history={history}
-        historyError={historyError}
-        state={state}
-        demo={demo}
-        supplierName={supplierName}
-        title={title}
-      />
-    );
-
   return (
     // translate="no": browser auto-translation rewrites text nodes React manages and crashes the app.
     <div className="min-h-screen bg-[#f6f7f9] text-slate-900" translate="no" lang="en">
@@ -829,7 +796,6 @@ export default function Dashboard() {
               />
               <Kpis state={state} />
               <VaultFlatsCard state={state} demo={demo} me={wallet?.publicKey ?? null} />
-              {transactions()}
             </>
           )}
 
@@ -875,7 +841,6 @@ export default function Dashboard() {
                   />
                 </div>
                 <div className="min-w-0 space-y-6">
-                  {transactions()}
                   <AttackCard
                     busy={busy}
                     fakeFlatNo={flatCount(demo) + 1}
@@ -912,7 +877,6 @@ export default function Dashboard() {
                     onPay={payDues}
                   />
                   <ChangeWalletCard state={state} flatNo={role} busy={busy} onPropose={proposeWalletChange} />
-                  {transactions()}
                 </div>
               </div>
             </>
@@ -1274,7 +1238,7 @@ function GuideCard(props: {
     step = 4;
     body = (
       <>
-        <b>Paid.</b> Every payment is listed under Completed transactions with its date and amount. On the Manager page,
+        <b>Paid.</b> The vault balance and every flat&apos;s total are in the Shared vault panel. On the Manager page,
         try the cheating tests: the rules reject them.
       </>
     );
@@ -1309,102 +1273,6 @@ function GuideCard(props: {
         <p className="min-w-0 flex-1 text-sm text-slate-700">{body}</p>
         {action}
       </div>
-    </Card>
-  );
-}
-
-/** Completed transactions of the vault, read from the chain: date, what it was, and the amount. */
-function TransactionsCard(props: {
-  history: VaultTx[] | null;
-  historyError: boolean;
-  state: ChainState;
-  demo: Demo;
-  supplierName: (pk: PublicKey) => string;
-  title?: string;
-}) {
-  const { history, historyError, state, demo, supplierName, title = "Completed transactions" } = props;
-  const flatByPda = new Map(state.flats.map((f) => [pda.flat(demo.apartment, f.no).toBase58(), f.no]));
-  const proposalByPda = new Map(state.proposals.map((p) => [p.address.toBase58(), p]));
-  const rows = (history ?? []).map((t) => {
-    const flatNo = t.accounts.map((a) => flatByPda.get(a)).find((n) => n !== undefined);
-    const proposal = t.accounts.map((a) => proposalByPda.get(a)).find((p) => p !== undefined);
-    const what =
-      t.delta > 0
-        ? flatNo !== undefined
-          ? `Dues · Flat ${flatNo}`
-          : "Money in"
-        : proposal && proposal.kind.type === "payment"
-          ? supplierName(proposal.kind.recipient)
-          : "Payment";
-    const detail = t.delta < 0 ? (proposal ? `Payment #${proposal.id}${proposal.description ? ` · ${proposal.description}` : ""}` : undefined) : undefined;
-    return { t, what, detail };
-  });
-  return (
-    <Card>
-      <CardHeader
-        icon="list"
-        tone="emerald"
-        title={title}
-        subtitle="Read directly from the chain"
-        count={history ? rows.length : undefined}
-      />
-      {history === null && !historyError && (
-        <div className="space-y-3 p-5">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="flex items-center gap-3">
-              <Skeleton className="h-9 w-9 rounded-xl" />
-              <div className="flex-1 space-y-1.5">
-                <Skeleton className="h-3 w-2/3" />
-                <Skeleton className="h-2.5 w-1/3" />
-              </div>
-              <Skeleton className="h-3 w-16" />
-            </div>
-          ))}
-        </div>
-      )}
-      {history === null && historyError && (
-        <EmptyState icon="clock" title="The test network is busy" body="Transactions will appear here in a moment." />
-      )}
-      {history && rows.length === 0 && <EmptyState icon="list" title="No transactions yet" />}
-      {rows.length > 0 && (
-        <ul className="max-h-[520px] divide-y divide-slate-100 overflow-y-auto">
-          {rows.map(({ t, what, detail }) => {
-            const incoming = t.delta > 0;
-            return (
-              <li key={t.signature}>
-                <a
-                  href={explorerTx(t.signature)}
-                  target="_blank"
-                  rel="noreferrer"
-                  title="Check it on the block explorer"
-                  className="flex items-center gap-3 px-5 py-3 transition hover:bg-slate-50"
-                >
-                  <span
-                    className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ring-1 ring-inset ${
-                      incoming ? "bg-emerald-50 text-emerald-700 ring-emerald-100" : "bg-slate-50 text-slate-600 ring-slate-200"
-                    }`}
-                  >
-                    <Icon name={incoming ? "arrowIn" : "arrowOut"} className="h-4 w-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium text-slate-900">{what}</span>
-                    <span className="flex items-center gap-1 truncate text-xs text-slate-500">
-                      {detail ? <span className="truncate">{detail}</span> : <span>View on Solana Explorer</span>}
-                      <Icon name="external" className="h-3 w-3 shrink-0 text-slate-400" />
-                    </span>
-                  </span>
-                  <span
-                    className={`whitespace-nowrap text-sm font-semibold tabular-nums ${incoming ? "text-emerald-700" : "text-slate-900"}`}
-                  >
-                    {incoming ? "+" : "−"}
-                    {formatTry(Math.abs(t.delta))}
-                  </span>
-                </a>
-              </li>
-            );
-          })}
-        </ul>
-      )}
     </Card>
   );
 }
