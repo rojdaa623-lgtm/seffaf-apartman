@@ -44,6 +44,16 @@ export const SUPPLIER_CATEGORIES: Record<string, string[]> = {
  * In the demo this registry lives in the app; in production it would be an on-chain list
  * of approved suppliers that the flats vote on.
  */
+/**
+ * Tax id (VKN) of the demo building's management. Every invoice paid from the vault must be
+ * addressed to it (the buyer in the e-Arşiv QR). In production this would be stored on-chain
+ * in the Apartment account.
+ */
+export const APARTMENT_TAX_ID = "8512047364";
+
+/** Expense reimbursements to the manager are capped per calendar month. */
+export const MONTHLY_REIMBURSEMENT_LIMIT = 5000 * KURUS;
+
 export const SUPPLIER_TAX_IDS: Record<string, string> = {
   "Elevator Maintenance Ltd.": "4812036575",
   "Cleaning Services": "6135079247",

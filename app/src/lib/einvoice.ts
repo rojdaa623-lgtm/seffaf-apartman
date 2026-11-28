@@ -166,8 +166,10 @@ export function checkEInvoice(
   opts: {
     amountTry: number;
     usedIn?: number;
-    /** Registered VKN of the chosen payee; null if the payee has none (e.g. the manager). */
+    /** Registered VKN of the chosen payee; null if it has none; omit to skip (reimbursements). */
     payeeTaxId?: string | null;
+    /** The building's VKN: the invoice must be addressed to it. */
+    buyerTaxId?: string;
     payeeName?: string;
     today?: Date;
   },
@@ -186,6 +188,19 @@ export function checkEInvoice(
       ? { label: "Seller tax id", status: "ok", detail: `${e.sellerId} passes the official checksum` }
       : { label: "Seller tax id", status: "fail", detail: e.sellerId ? `${e.sellerId} is not a valid VKN/TCKN` : "Missing" },
   );
+
+  if (opts.buyerTaxId !== undefined) {
+    checks.push(
+      e.buyerId === opts.buyerTaxId
+        ? { label: "Buyer = building", status: "ok", detail: `Invoice is addressed to the building (${e.buyerId})` }
+        : {
+            label: "Buyer = building",
+            status: "fail",
+            blocking: true,
+            detail: `Invoice is addressed to ${e.buyerId || "nobody"}, not the building (${opts.buyerTaxId})`,
+          },
+    );
+  }
 
   if (opts.payeeTaxId !== undefined) {
     const payee = opts.payeeName ?? "the payee";

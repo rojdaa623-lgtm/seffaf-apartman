@@ -25,7 +25,18 @@ import {
   short,
   tokenBalance,
 } from "@/lib/solana";
-import { Demo, FLAT_COUNT, SUPPLIER_CATEGORIES, SUPPLIER_TAX_IDS, clearDemo, loadDemo, setupDemo } from "@/lib/demo";
+import {
+  APARTMENT_TAX_ID,
+  Demo,
+  FLAT_COUNT,
+  MONTHLY_REIMBURSEMENT_LIMIT,
+  SUPPLIER_CATEGORIES,
+  SUPPLIER_TAX_IDS,
+  VOTING_PERIOD,
+  clearDemo,
+  loadDemo,
+  setupDemo,
+} from "@/lib/demo";
 import Logo from "./Logo";
 import { makeSampleReceipt } from "@/lib/sampleReceipt";
 import {
@@ -102,6 +113,29 @@ async function verifyReceipt(hashHex: string): Promise<VerifiedReceipt> {
   if (toHex(await sha256(blob)) !== hashHex) return { status: "mismatch", einv: null, checkedAt };
   const text = await decodeQrFromImage(blob).catch(() => null);
   return { status: "verified", url: original, einv: text ? parseEInvoiceQr(text) : null, checkedAt };
+}
+
+const REIMBURSEMENT_LABEL = "Manager expense reimbursement";
+
+/** Calendar month (local time) a proposal was opened in; derived from its deadline. */
+function monthOf(deadline: number): string {
+  const d = new Date((deadline - VOTING_PERIOD) * 1000);
+  return `${d.getFullYear()}-${d.getMonth() + 1}`;
+}
+
+/** Sum of non-cancelled reimbursements to `manager` opened in `month` (optionally only before `beforeId`). */
+function reimbursedInMonth(proposals: ProposalView[], manager: PublicKey, month: string, beforeId?: number): number {
+  return proposals.reduce(
+    (sum, q) =>
+      q.kind.type === "payment" &&
+      q.status !== "cancelled" &&
+      q.kind.recipient.equals(manager) &&
+      monthOf(q.deadline) === month &&
+      (beforeId === undefined || q.id < beforeId)
+        ? sum + q.kind.amount
+        : sum,
+    0,
+  );
 }
 
 type ChainState = {
@@ -495,7 +529,7 @@ export default function Dashboard() {
 
   const supplierName = (pk: PublicKey) => {
     if (!demo) return short(pk);
-    if (pk.equals(demo.manager.publicKey)) return "Manager (themselves)";
+    if (pk.equals(demo.manager.publicKey)) return REIMBURSEMENT_LABEL;
     const s = demo.suppliers.find((x) => x.keypair.publicKey.equals(pk));
     return s ? s.name : short(pk);
   };
@@ -877,16 +911,29 @@ function NewPaymentCard(props: {
   const recipientSupplier = demo.suppliers.find((s) => s.keypair.publicKey.toBase58() === recipient);
   const recipientMismatch =
     !!ai && !!recipientSupplier && !(SUPPLIER_CATEGORIES[recipientSupplier.name] ?? []).includes(ai.category);
-  const payeeName = recipientSupplier?.name ?? "The manager";
+  const payeeName = recipientSupplier?.name ?? REIMBURSEMENT_LABEL;
   const checks = einv
     ? checkEInvoice(einv, {
         amountTry: amountKurus / KURUS,
         usedIn: ettnUsedIn,
-        payeeTaxId: recipientSupplier ? (SUPPLIER_TAX_IDS[recipientSupplier.name] ?? null) : null,
+        buyerTaxId: APARTMENT_TAX_ID,
+        // Reimbursements pay the manager back for an invoice from any seller: no seller = payee rule.
+        payeeTaxId: toManager ? undefined : recipientSupplier ? (SUPPLIER_TAX_IDS[recipientSupplier.name] ?? null) : null,
         payeeName,
       })
     : [];
-  const blocked = blockingFailures(checks);
+  const reimbursedThisMonth = toManager
+    ? reimbursedInMonth(proposals, demo.manager.publicKey, monthOf(Date.now() / 1000 + VOTING_PERIOD))
+    : 0;
+  const blockedReasons = blockingFailures(checks).map((c) => c.detail);
+  if (toManager && hash && qrState === "none") {
+    blockedReasons.push("An expense reimbursement needs an e-invoice with a QR code");
+  }
+  if (toManager && amountKurus > 0 && reimbursedThisMonth + amountKurus > MONTHLY_REIMBURSEMENT_LIMIT) {
+    blockedReasons.push(
+      `Monthly reimbursement limit: ${formatTry(reimbursedThisMonth)} already requested this month, max ${formatTry(MONTHLY_REIMBURSEMENT_LIMIT)}`,
+    );
+  }
 
   /** Normalises the photo into the canonical receipt file; returns that file. */
   async function onFile(raw: File | null): Promise<File | null> {
@@ -914,7 +961,7 @@ function NewPaymentCard(props: {
   }
 
   async function loadSample(kind: "genuine" | "fake" = "genuine") {
-    const s = await makeSampleReceipt(kind, SUPPLIER_TAX_IDS[demo.suppliers[0].name]);
+    const s = await makeSampleReceipt(kind, SUPPLIER_TAX_IDS[demo.suppliers[0].name], APARTMENT_TAX_ID);
     const f = await onFile(s.file);
     // Pre-fill from what is printed, so the flow also works without AI; AI reading overwrites it.
     setAmount(String(s.totalTry));
@@ -1078,11 +1125,15 @@ function NewPaymentCard(props: {
                   {s.name} · VKN {SUPPLIER_TAX_IDS[s.name] ?? "none"} ({short(s.keypair.publicKey)})
                 </option>
               ))}
-              <option value={demo.manager.publicKey.toBase58()}>Manager (themselves)</option>
+              <option value={demo.manager.publicKey.toBase58()}>{REIMBURSEMENT_LABEL} (to the manager&apos;s wallet)</option>
             </select>
           </Field>
           {toManager && (
-            <Warn>The recipient is the manager&apos;s own wallet. Residents will see this warning when voting.</Warn>
+            <Warn>
+              Reimbursement: the money goes to the manager&apos;s own wallet. It needs an e-invoice with a QR code addressed
+              to the building, can&apos;t exceed the invoice total, and is capped at {formatTry(MONTHLY_REIMBURSEMENT_LIMIT)}{" "}
+              per month ({formatTry(reimbursedThisMonth)} used). Residents will see this warning when voting.
+            </Warn>
           )}
 
           <Field label="Amount (tTRY)">
@@ -1107,16 +1158,14 @@ function NewPaymentCard(props: {
 
           <button
             onClick={submit}
-            disabled={!!busy || !hash || !amountKurus || tooMuch || descBytes > 200 || duplicate || contentUsedIn !== undefined || blocked.length > 0}
+            disabled={!!busy || !hash || !amountKurus || tooMuch || descBytes > 200 || duplicate || contentUsedIn !== undefined || blockedReasons.length > 0}
             className="rounded-xl bg-emerald-700 px-5 py-2.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
           >
             Open proposal for voting
           </button>
           {!hash && <p className="text-xs text-slate-400">A receipt is required to open a payment proposal.</p>}
-          {blocked.length > 0 && (
-            <p className="text-xs font-medium text-red-700">
-              Blocked: {blocked.map((c) => c.detail).join(" · ")}
-            </p>
+          {blockedReasons.length > 0 && (
+            <p className="text-xs font-medium text-red-700">Blocked: {blockedReasons.join(" · ")}</p>
           )}
         </div>
       </div>
@@ -1236,16 +1285,25 @@ function ProposalsList(props: {
           const ettnDuplicateOf = firstUse !== undefined && firstUse < p.id ? firstUse : undefined;
           const payeeName = p.kind.type === "payment" ? supplierName(p.kind.recipient) : "";
           const payeeTaxId =
-            p.kind.type === "payment" ? (SUPPLIER_TAX_IDS[payeeName] ?? null) : undefined;
+            p.kind.type === "payment" && !toManager ? (SUPPLIER_TAX_IDS[payeeName] ?? null) : undefined;
           const proposalChecks =
             einv && p.kind.type === "payment"
               ? checkEInvoice(einv, {
                   amountTry: p.kind.amount / KURUS,
                   usedIn: ettnDuplicateOf,
+                  buyerTaxId: APARTMENT_TAX_ID,
                   payeeTaxId,
                   payeeName,
                 })
               : null;
+          // Reimbursement rules, re-checked for voters.
+          const reimbursedBefore =
+            toManager && p.kind.type === "payment"
+              ? reimbursedInMonth(state.proposals, state.manager, monthOf(p.deadline), p.id)
+              : 0;
+          const overMonthlyLimit =
+            toManager && p.kind.type === "payment" && reimbursedBefore + p.kind.amount > MONTHLY_REIMBURSEMENT_LIMIT;
+          const reimbursementWithoutQr = toManager && ver?.status === "verified" && !einv;
           // A verified receipt file without an e-invoice QR can't be checked automatically.
           const unverified = p.kind.type === "payment" && ver?.status === "verified" && !einv;
           const contentKey = receiptContentKey(stored?.info);
@@ -1267,6 +1325,8 @@ function ProposalsList(props: {
             ettnDuplicateOf !== undefined ||
             contentDuplicateOf !== undefined ||
             ver?.status === "mismatch" ||
+            overMonthlyLimit ||
+            reimbursementWithoutQr ||
             (proposalChecks ? blockingFailures(proposalChecks).length > 0 : false);
           return (
             <article key={p.address.toBase58()} className="rounded-xl border border-slate-200 p-4">
@@ -1295,7 +1355,18 @@ function ProposalsList(props: {
                     {p.kind.type === "changeManager" && <>Change manager → {short(p.kind.newManager)}</>}
                   </h3>
                   <p className="text-sm text-slate-600">{p.description}</p>
-                  {toManager && <Warn>The recipient of this payment is the manager themselves.</Warn>}
+                  {toManager && (
+                    <Warn>Expense reimbursement: the money will go to the manager&apos;s wallet, not to a supplier.</Warn>
+                  )}
+                  {overMonthlyLimit && (
+                    <Warn>
+                      Over the monthly reimbursement limit: {formatTry(reimbursedBefore)} already requested this month, max{" "}
+                      {formatTry(MONTHLY_REIMBURSEMENT_LIMIT)}. Approving is blocked.
+                    </Warn>
+                  )}
+                  {reimbursementWithoutQr && (
+                    <Warn>A reimbursement needs an e-invoice with a QR code. Approving is blocked.</Warn>
+                  )}
                   {contentDuplicateOf !== undefined && !duplicateOf && (
                     <Warn>
                       Same receipt as proposal #{contentDuplicateOf}: receipt number, date and total match. Approving is

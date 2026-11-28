@@ -172,14 +172,17 @@ Every Turkish e-invoice (*e-Arşiv / e-Fatura*) carries a QR code whose JSON pay
 |---|---|
 | QR present and parseable | handwritten or made-up receipts |
 | Seller VKN / TCKN passes the official checksum | invented tax numbers |
-| **Seller VKN = registered VKN of the chosen payee** (blocks) | paying a different company than the one on the invoice, or the manager |
+| **Buyer VKN = the building's VKN** (blocks) | invoices issued to someone else (e.g. the manager's own shopping) |
+| **Seller VKN = registered VKN of the chosen payee** (blocks; not applied to reimbursements) | paying a different company than the one on the invoice |
 | Invoice number format, year matches the date | edited invoice data |
 | ETTN (invoice UUID) not used by an earlier proposal | **the same invoice re-photographed** (a new photo has a new hash, but the same ETTN) |
 | Date not in the future, not older than 60 days | stale or post-dated receipts |
 | Subtotal + VAT = total | tampered totals |
 | Requested amount ≤ QR payable amount (**blocks** if more; less is shown as a partial payment) | asking for more than the invoice says |
 
-A seller/payee mismatch, an amount above the invoice or a reused ETTN blocks the proposal in the UI and disables *Approve* for voters. A receipt without an e-invoice QR is labelled **Unverified receipt** in red, for the manager and for every voter. Supplier tax ids come from a supplier registry (in the demo, in the app; in production, an on-chain list the flats approve). The demo includes a genuine sample invoice and a tampered one to show both outcomes. These checks are offline consistency checks, **not** an official confirmation: querying GİB needs an authorised integration (roadmap).
+A seller/payee mismatch, an amount above the invoice or a reused ETTN blocks the proposal in the UI and disables *Approve* for voters. A receipt without an e-invoice QR is labelled **Unverified receipt** in red, for the manager and for every voter. Supplier tax ids come from a supplier registry (in the demo, in the app; in production, an on-chain list the flats approve).
+
+**Manager expense reimbursement.** The manager can't simply be paid: the only way money reaches the manager's wallet is a reimbursement, which needs an e-invoice with a QR code addressed to the building, can't exceed the invoice total, and is capped at 5,000 TL per calendar month (counting all non-cancelled reimbursements). Voters see "the money will go to the manager's wallet" and Approve is disabled if a rule is broken. The seller = payee rule doesn't apply, since the manager paid the seller out of pocket. The demo includes a genuine sample invoice and a tampered one to show both outcomes. These checks are offline consistency checks, **not** an official confirmation: querying GİB needs an authorised integration (roadmap).
 
 **Privacy (KVKK):** no names go on-chain. Only the receipt's SHA-256 is on-chain; the receipt file and the AI reading live off-chain in Neon, keyed by that hash. The server stores a file only if its SHA-256 matches, and every voter's browser re-hashes it, so a receipt can't be silently replaced.
 
@@ -268,6 +271,8 @@ The on-chain `receipt_hash` field already fits this: today it holds the SHA-256 
 | Fees | Sponsor wallet | Fee payer / gasless |
 | Receipt authenticity | Hash + offline e-Arşiv QR checks + AI warnings | Invoice fetched from e-invoice integrator APIs by ETTN; no uploads |
 | Bank side | Not connected (devnet token) | Open banking APIs confirm balances and transfers at the source |
+| Suppliers | Fixed demo registry with tax ids | **Propose a new supplier** by vote: name, VKN and wallet go into an on-chain registry once a majority approves |
+| Rules (building VKN, reimbursement cap) | Enforced in the app | Stored in the Apartment account and enforced by the program |
 | Voting weight | 1 flat = 1 vote | Land share (*arsa payı*) as in the Condominium Law |
 | Small expenses | Every payment voted | Monthly fast-spend limit for emergencies |
 

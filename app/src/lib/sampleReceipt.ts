@@ -36,6 +36,8 @@ export async function makeSampleReceipt(
   kind: "genuine" | "fake" = "genuine",
   /** Registered VKN of the elevator company, printed as the seller on the genuine invoice. */
   sellerTaxId?: string,
+  /** The building's VKN, printed as the buyer on the genuine invoice. */
+  buyerTaxId?: string,
 ): Promise<SampleReceipt> {
   const W = 600;
   const H = 900;
@@ -65,7 +67,7 @@ export async function makeSampleReceipt(
     kind === "genuine"
       ? {
           vkntckn: sellerVkn,
-          avkntckn: "11111111111",
+          avkntckn: buyerTaxId ?? "11111111111",
           senaryo: "EARSIVFATURA",
           tip: "SATIS",
           tarih: iso,
@@ -117,7 +119,7 @@ export async function makeSampleReceipt(
   rule(140);
   center("e-ARŞİV FATURA", 156, "bold 22px monospace");
   row(`Tarih: ${date}`, `No: ${invoiceNo}`, 196, "17px monospace");
-  row("Alıcı: Çınar Apartmanı Yönetimi", "", 222, "17px monospace");
+  row("Alıcı: Çınar Apartmanı Yönetimi", `VKN ${kind === "genuine" ? (buyerTaxId ?? "11111111111") : "11111111111"}`, 222, "17px monospace");
   center(`ETTN: ${ettn}`, 248, "13px monospace");
   rule(276);
 
