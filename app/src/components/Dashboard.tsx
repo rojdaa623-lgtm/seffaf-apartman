@@ -6,16 +6,12 @@ import { createTransferInstruction } from "@solana/spl-token";
 
 import {
   BN,
-  IS_LOCAL,
   Keypair,
   PublicKey,
-  RPC_URL,
   TOKEN_PROGRAM_ID,
   Transaction,
   connection,
   explainError,
-  explorerAddress,
-  explorerTx,
   formatTry,
   getOrCreateAssociatedTokenAccount,
   KURUS,
@@ -160,7 +156,7 @@ export default function Dashboard() {
   const [role, setRole] = useState<Role>("manager");
   const [state, setState] = useState<ChainState | null>(null);
   const [netError, setNetError] = useState<string | null>(null);
-  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [notice, setNotice] = useState<LogEntry | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [receipts, setReceipts] = useState<Record<string, StoredReceipt>>(() => loadReceipts());
   // Receipt hashes already looked up on the server (Neon): not asked again on every refresh.
@@ -172,7 +168,7 @@ export default function Dashboard() {
 
   const log = useCallback((msg: string, kind: LogEntry["kind"] = "info", sig?: string) => {
     const time = new Date().toLocaleTimeString("en-GB");
-    setLogs((l) => [{ time, msg, sig, kind }, ...l].slice(0, 80));
+    setNotice({ time, msg, sig, kind });
   }, []);
 
   const roleKeypair: Keypair | null = useMemo(() => {
@@ -269,9 +265,9 @@ export default function Dashboard() {
       const msg = String((e as Error)?.message ?? e);
       if (msg.includes("Account does not exist") || msg.includes("could not find account")) {
         // Network was reset: the old demo no longer exists on-chain
-        setNetError("This demo building was not found on the network (a local validator may have been reset). Reset the demo and set it up again.");
+        setNetError("This demo building was not found (the test network may have been reset). Reset the demo and set it up again.");
       } else {
-        setNetError(`Could not reach the Solana network (${RPC_URL}). Retrying…`);
+        setNetError("Could not reach the network. Retrying…");
       }
     }
   }, [demo, role]);
@@ -351,7 +347,7 @@ export default function Dashboard() {
     setReceipts({});
     verifiedRef.current = {};
     setVerified({});
-    setLogs([]);
+    setNotice(null);
   }
 
   async function vote(p: ProposalView, approve: boolean) {
@@ -540,11 +536,10 @@ export default function Dashboard() {
         demo={demo}
         role={role}
         setRole={setRole}
-        roleKeypair={roleKeypair}
         onReset={handleReset}
       />
 
-      <main className="mx-auto grid max-w-7xl gap-6 px-4 py-6 lg:grid-cols-[1fr_340px]">
+      <main className="mx-auto max-w-5xl px-4 py-6 pb-24">
         <div className="min-w-0 space-y-6">
           {!demo && <SetupCard onSetup={handleSetup} busy={busy} />}
 
@@ -556,7 +551,7 @@ export default function Dashboard() {
 
           {demo && !state && !netError && (
             <p className="rounded-xl border border-slate-200 bg-white p-6 text-slate-500">
-              Reading the building from Solana…
+              Loading the building…
             </p>
           )}
 
@@ -564,7 +559,7 @@ export default function Dashboard() {
             <>
               <GuideCard state={state} role={role} setRole={setRole} />
 
-              <Overview state={state} demo={demo} />
+              <Overview state={state} />
 
               {role === "manager" && (
                 <NewPaymentCard
@@ -593,8 +588,6 @@ export default function Dashboard() {
                 onCancel={cancel}
               />
 
-              <FlatsTable state={state} role={role} />
-
               {role === "manager" ? (
                 <AttackCard busy={busy} onWithdraw={attackWithdraw} onFakeFlat={attackFakeFlat} />
               ) : (
@@ -603,15 +596,14 @@ export default function Dashboard() {
                   <button className="font-medium text-emerald-700 underline" onClick={() => setRole("manager")}>
                     Manager
                   </button>{" "}
-                  and use the attack buttons at the bottom.
+                  and use the test buttons at the bottom.
                 </p>
               )}
             </>
           )}
         </div>
-
-        <ActivityLog logs={logs} busy={busy} />
       </main>
+      <Notice notice={notice} busy={busy} onClose={() => setNotice(null)} />
     </div>
   );
 }
@@ -624,10 +616,9 @@ function Header(props: {
   demo: Demo | null;
   role: Role;
   setRole: (r: Role) => void;
-  roleKeypair: Keypair | null;
   onReset: () => void;
 }) {
-  const { demo, role, setRole, roleKeypair, onReset } = props;
+  const { demo, role, setRole, onReset } = props;
   const roles: { key: Role; label: string; title: string }[] = [
     { key: "manager", label: "Manager", title: "Proposes payments; cannot spend alone" },
     ...Array.from({ length: FLAT_COUNT }, (_, i) => ({
@@ -644,15 +635,8 @@ function Header(props: {
           <Logo />
           <div>
             <h1 className="text-lg font-bold leading-tight">Şeffaf Apartman</h1>
-            <p className="text-xs text-slate-500">Transparent apartment dues on Solana</p>
+            <p className="text-xs text-slate-500">Transparent apartment dues</p>
           </div>
-          <span
-            className={`ml-2 rounded-full px-2 py-0.5 text-xs font-medium ${
-              IS_LOCAL ? "bg-violet-100 text-violet-800" : "bg-sky-100 text-sky-800"
-            }`}
-          >
-            {IS_LOCAL ? "Local Solana validator" : "Solana Devnet"}
-          </span>
         </Link>
 
         {demo && (
@@ -674,17 +658,6 @@ function Header(props: {
                 </button>
               ))}
             </div>
-            {roleKeypair && (
-              <a
-                href={explorerAddress(roleKeypair.publicKey.toBase58())}
-                target="_blank"
-                rel="noreferrer"
-                title="This role's wallet on Solana Explorer"
-                className="font-mono text-xs text-slate-500 underline decoration-dotted"
-              >
-                {short(roleKeypair.publicKey)}
-              </a>
-            )}
             <button onClick={onReset} className="ml-2 text-xs text-slate-400 hover:text-red-600">
               Reset demo
             </button>
@@ -697,19 +670,19 @@ function Header(props: {
 
 function SetupCard({ onSetup, busy }: { onSetup: () => void; busy: string | null }) {
   const steps = [
-    ["Wallets", "A manager and 5 residents get fresh devnet wallets, funded with test SOL."],
-    ["Test lira", "A tTRY token is created (stands in for Turkish lira; 1 tTRY = ₺1)."],
-    ["Shared vault", "The apartment and its vault are created. The vault's owner is the program, not a person."],
+    ["Accounts", "A manager and 5 residents get demo accounts."],
+    ["Test lira", "Test money is created (tTRY stands in for Turkish lira; 1 tTRY = ₺1)."],
+    ["Shared vault", "The building and its shared vault are created. No person holds the vault's key."],
     ["Flats + lock", "5 flats are registered and setup is locked, so no fake flats can be added later."],
     ["Dues", "Each flat pays 1,000 tTRY into the vault."],
   ];
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-      <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Live demo · Solana devnet</p>
+      <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Live demo</p>
       <h2 className="mt-1 text-2xl font-bold">Set up a demo building</h2>
       <p className="mt-2 max-w-2xl text-slate-600">
-        One click creates a 5-flat building with real Solana transactions. No wallet, sign-up or
-        crypto needed: demo keys stay in your browser and only hold worthless test tokens.
+        One click creates a 5-flat building on a public test network. No sign-up needed, and only test money is
+        used.
       </p>
       <ol className="mt-5 grid gap-3 sm:grid-cols-2">
         {steps.map(([t, d], i) => (
@@ -728,7 +701,7 @@ function SetupCard({ onSetup, busy }: { onSetup: () => void; busy: string | null
         disabled={!!busy}
         className="mt-6 rounded-xl bg-emerald-700 px-5 py-3 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
       >
-        {busy ? "Setting up… (about 30–60 s, watch the log →)" : "Set up demo building"}
+        {busy ? "Setting up… (about 30–60 s)" : "Set up demo building"}
       </button>
     </section>
   );
@@ -744,7 +717,7 @@ function GuideCard({ state, role, setRole }: { state: ChainState; role: Role; se
   let body: React.ReactNode = (
     <>
       Click <b>Use a sample receipt</b> below (or upload your own photo), check the amount and open the
-      proposal. The receipt&apos;s fingerprint goes on-chain.
+      proposal. The receipt&apos;s fingerprint is recorded with it.
     </>
   );
   let action: React.ReactNode =
@@ -777,11 +750,11 @@ function GuideCard({ state, role, setRole }: { state: ChainState; role: Role; se
     }
   } else if (executed) {
     step = 4;
-    title = "Done. Now verify it yourself, or try to cheat";
+    title = "Done. Check the details, or try to cheat";
     body = (
       <>
-        Open any transaction from the log in Solana Explorer, or as the Manager try the attack buttons at the
-        bottom: the contract rejects them.
+        Open a proposal under <b>Completed</b> with the (i) button, or as the Manager try the test buttons at the
+        bottom: the rules reject them.
       </>
     );
     action = role !== "manager" ? <GuideButton onClick={() => setRole("manager")}>Try the attacks</GuideButton> : null;
@@ -815,7 +788,7 @@ function GuideButton({ onClick, children }: { onClick: () => void; children: Rea
   );
 }
 
-function Overview({ state, demo }: { state: ChainState; demo: Demo }) {
+function Overview({ state }: { state: ChainState }) {
   const paid = state.flats.reduce((s, f) => s + f.totalPaid, 0);
   const spent = state.proposals
     .filter((p) => p.status === "executed" && p.kind.type === "payment")
@@ -825,14 +798,6 @@ function Overview({ state, demo }: { state: ChainState; demo: Demo }) {
       <div className="rounded-2xl bg-emerald-800 p-6 text-white shadow-sm md:col-span-1">
         <p className="text-sm text-emerald-100">Shared vault · {state.name}</p>
         <p className="mt-2 text-3xl font-bold tabular-nums">{formatTry(state.vault)}</p>
-        <a
-          href={explorerAddress(demo.vault.toBase58())}
-          target="_blank"
-          rel="noreferrer"
-          className="mt-3 inline-block text-xs text-emerald-100 underline decoration-dotted"
-        >
-          Verify the vault on Solana Explorer →
-        </a>
       </div>
       <Stat label="Dues collected" value={formatTry(paid)} />
       <Stat label="Approved and spent" value={formatTry(spent)} />
@@ -1030,7 +995,8 @@ function NewPaymentCard(props: {
         <div>
           <h2 className="text-lg font-bold">New payment proposal</h2>
           <p className="text-sm text-slate-500">
-            Attach the receipt. Its fingerprint (SHA-256) is written on-chain, so it can&apos;t be swapped later.
+            Attach the receipt. Its fingerprint (SHA-256) is recorded with the proposal, so it can&apos;t be swapped
+            later.
           </p>
         </div>
         <div className="flex flex-col items-end gap-1">
@@ -1122,7 +1088,7 @@ function NewPaymentCard(props: {
             >
               {demo.suppliers.map((s) => (
                 <option key={s.name} value={s.keypair.publicKey.toBase58()}>
-                  {s.name} · VKN {SUPPLIER_TAX_IDS[s.name] ?? "none"} ({short(s.keypair.publicKey)})
+                  {s.name} · VKN {SUPPLIER_TAX_IDS[s.name] ?? "none"}
                 </option>
               ))}
               <option value={demo.manager.publicKey.toBase58()}>{REIMBURSEMENT_LABEL} (to the manager&apos;s wallet)</option>
@@ -1228,6 +1194,25 @@ function Warn({ children }: { children: React.ReactNode }) {
 
 // --- Proposals ---
 
+/** Everything the UI derives about one proposal: decision state and receipt checks. */
+type Analysis = {
+  p: ProposalView;
+  passed: boolean;
+  /** Enough "no" votes that the threshold can no longer be reached. */
+  rejected: boolean;
+  expired: boolean;
+  notVoted: number;
+  completed: boolean;
+  toManager: boolean;
+  payeeName: string;
+  ver?: VerifiedReceipt;
+  proposalChecks: Check[] | null;
+  unverified: boolean;
+  blockApprove: boolean;
+  warnings: React.ReactNode[];
+  aiWarnings: string[];
+};
+
 function ProposalsList(props: {
   state: ChainState;
   role: Role;
@@ -1257,204 +1242,339 @@ function ProposalsList(props: {
     onCancel,
   } = props;
   const now = state.fetchedAt;
+  const [openDetail, setOpenDetail] = useState<number | null>(null);
+
+  function analyze(p: ProposalView): Analysis {
+    const stored = receipts[p.receiptHash];
+    const passed = p.yes >= state.threshold;
+    // With this many "no" votes the remaining flats can't reach the threshold any more.
+    const rejected = !passed && p.no > state.totalFlats - state.threshold;
+    const expired = now > p.deadline;
+    const notVoted = state.totalFlats - p.yes - p.no;
+    const completed = p.status !== "active" || rejected || (expired && !passed);
+    const toManager = p.kind.type === "payment" && p.kind.recipient.equals(state.manager);
+    const duplicateOf =
+      p.kind.type === "payment"
+        ? state.proposals.find((q) => q.kind.type === "payment" && q.id < p.id && q.receiptHash === p.receiptHash)
+        : undefined;
+    // e-invoice QR checks, run here on the receipt file this browser verified.
+    const ver = verified[p.receiptHash];
+    const einv = ver?.status === "verified" ? ver.einv : null;
+    const firstUse = einv ? ettnFirstUse[einv.ettn] : undefined;
+    const ettnDuplicateOf = firstUse !== undefined && firstUse < p.id ? firstUse : undefined;
+    const payeeName = p.kind.type === "payment" ? supplierName(p.kind.recipient) : "";
+    const payeeTaxId = p.kind.type === "payment" && !toManager ? (SUPPLIER_TAX_IDS[payeeName] ?? null) : undefined;
+    const proposalChecks =
+      einv && p.kind.type === "payment"
+        ? checkEInvoice(einv, {
+            amountTry: p.kind.amount / KURUS,
+            usedIn: ettnDuplicateOf,
+            buyerTaxId: APARTMENT_TAX_ID,
+            payeeTaxId,
+            payeeName,
+          })
+        : null;
+    const reimbursedBefore =
+      toManager && p.kind.type === "payment"
+        ? reimbursedInMonth(state.proposals, state.manager, monthOf(p.deadline), p.id)
+        : 0;
+    const overMonthlyLimit =
+      toManager && p.kind.type === "payment" && reimbursedBefore + p.kind.amount > MONTHLY_REIMBURSEMENT_LIMIT;
+    const reimbursementWithoutQr = toManager && ver?.status === "verified" && !einv;
+    const unverified = p.kind.type === "payment" && ver?.status === "verified" && !einv;
+    const contentKey = receiptContentKey(stored?.info);
+    const contentFirst = contentKey ? contentFirstUse[contentKey] : undefined;
+    const contentDuplicateOf = contentFirst !== undefined && contentFirst < p.id ? contentFirst : undefined;
+    const pay = p.kind.type === "payment" ? p.kind : null;
+    const sameAmountAs = pay
+      ? state.proposals.find(
+          (q) =>
+            q.kind.type === "payment" &&
+            q.id < p.id &&
+            q.status === "active" &&
+            q.kind.amount === pay.amount &&
+            q.kind.recipient.equals(pay.recipient),
+        )
+      : undefined;
+    const blockApprove =
+      !!duplicateOf ||
+      ettnDuplicateOf !== undefined ||
+      contentDuplicateOf !== undefined ||
+      ver?.status === "mismatch" ||
+      overMonthlyLimit ||
+      reimbursementWithoutQr ||
+      (proposalChecks ? blockingFailures(proposalChecks).length > 0 : false);
+
+    const warnings: React.ReactNode[] = [];
+    if (toManager)
+      warnings.push(<>Expense reimbursement: the money will go to the manager&apos;s wallet, not to a supplier.</>);
+    if (overMonthlyLimit)
+      warnings.push(
+        <>
+          Over the monthly reimbursement limit: {formatTry(reimbursedBefore)} already requested this month, max{" "}
+          {formatTry(MONTHLY_REIMBURSEMENT_LIMIT)}. Approving is blocked.
+        </>,
+      );
+    if (reimbursementWithoutQr) warnings.push(<>A reimbursement needs an e-invoice with a QR code. Approving is blocked.</>);
+    if (contentDuplicateOf !== undefined && !duplicateOf)
+      warnings.push(
+        <>
+          Same receipt as proposal #{contentDuplicateOf}: receipt number, date and total match. Approving is blocked.
+        </>,
+      );
+    if (!duplicateOf && contentDuplicateOf === undefined && ettnDuplicateOf === undefined && sameAmountAs)
+      warnings.push(
+        <>
+          Possible duplicate of proposal #{sameAmountAs.id}: same amount, same recipient. Compare the two receipts
+          before approving.
+        </>,
+      );
+    if (duplicateOf)
+      warnings.push(
+        <>Duplicate receipt: the same receipt was already used in proposal #{duplicateOf.id}. Approving is blocked.</>,
+      );
+
+    return {
+      p,
+      passed,
+      rejected,
+      expired,
+      notVoted,
+      completed,
+      toManager,
+      payeeName,
+      ver,
+      proposalChecks,
+      unverified,
+      blockApprove,
+      warnings,
+      aiWarnings: stored?.info?.warnings ?? [],
+    };
+  }
+
+  const all = state.proposals.map(analyze);
+  const open = all.filter((a) => !a.completed);
+  const done = all.filter((a) => a.completed);
+
+  const title = (p: ProposalView) =>
+    p.kind.type === "payment" ? (
+      <>
+        {formatTry(p.kind.amount)} → {supplierName(p.kind.recipient)}
+      </>
+    ) : p.kind.type === "changeWallet" ? (
+      <>Change the account of flat {p.kind.flatNo}</>
+    ) : (
+      <>Change the manager</>
+    );
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-      <h2 className="text-lg font-bold">Proposals</h2>
-      {state.proposals.length === 0 && (
-        <p className="mt-2 text-sm text-slate-500">
-          No proposals yet. As the Manager, attach a receipt and open a payment proposal.
-        </p>
-      )}
-      <div className="mt-4 space-y-4">
-        {state.proposals.map((p) => {
-          const stored = receipts[p.receiptHash];
-          const passed = p.yes >= state.threshold;
-          const expired = now > p.deadline;
-          const isMine = roleKeypair && p.proposer.equals(roleKeypair.publicKey);
-          const toManager = p.kind.type === "payment" && p.kind.recipient.equals(state.manager);
-          // Same receipt as an earlier payment proposal (e.g. submitted without this app).
-          const duplicateOf =
-            p.kind.type === "payment"
-              ? state.proposals.find((q) => q.kind.type === "payment" && q.id < p.id && q.receiptHash === p.receiptHash)
-              : undefined;
-          // e-invoice QR checks, run here on the receipt file this browser verified against the chain.
-          const ver = verified[p.receiptHash];
-          const einv = ver?.status === "verified" ? ver.einv : null;
-          const firstUse = einv ? ettnFirstUse[einv.ettn] : undefined;
-          const ettnDuplicateOf = firstUse !== undefined && firstUse < p.id ? firstUse : undefined;
-          const payeeName = p.kind.type === "payment" ? supplierName(p.kind.recipient) : "";
-          const payeeTaxId =
-            p.kind.type === "payment" && !toManager ? (SUPPLIER_TAX_IDS[payeeName] ?? null) : undefined;
-          const proposalChecks =
-            einv && p.kind.type === "payment"
-              ? checkEInvoice(einv, {
-                  amountTry: p.kind.amount / KURUS,
-                  usedIn: ettnDuplicateOf,
-                  buyerTaxId: APARTMENT_TAX_ID,
-                  payeeTaxId,
-                  payeeName,
-                })
-              : null;
-          // Reimbursement rules, re-checked for voters.
-          const reimbursedBefore =
-            toManager && p.kind.type === "payment"
-              ? reimbursedInMonth(state.proposals, state.manager, monthOf(p.deadline), p.id)
-              : 0;
-          const overMonthlyLimit =
-            toManager && p.kind.type === "payment" && reimbursedBefore + p.kind.amount > MONTHLY_REIMBURSEMENT_LIMIT;
-          const reimbursementWithoutQr = toManager && ver?.status === "verified" && !einv;
-          // A verified receipt file without an e-invoice QR can't be checked automatically.
-          const unverified = p.kind.type === "payment" && ver?.status === "verified" && !einv;
-          const contentKey = receiptContentKey(stored?.info);
-          const contentFirst = contentKey ? contentFirstUse[contentKey] : undefined;
-          const contentDuplicateOf = contentFirst !== undefined && contentFirst < p.id ? contentFirst : undefined;
-          const pay = p.kind.type === "payment" ? p.kind : null;
-          const sameAmountAs = pay
-            ? state.proposals.find(
-                (q) =>
-                  q.kind.type === "payment" &&
-                  q.id < p.id &&
-                  q.status === "active" &&
-                  q.kind.amount === pay.amount &&
-                  q.kind.recipient.equals(pay.recipient),
-              )
-            : undefined;
-          const blockApprove =
-            !!duplicateOf ||
-            ettnDuplicateOf !== undefined ||
-            contentDuplicateOf !== undefined ||
-            ver?.status === "mismatch" ||
-            overMonthlyLimit ||
-            reimbursementWithoutQr ||
-            (proposalChecks ? blockingFailures(proposalChecks).length > 0 : false);
-          return (
-            <article key={p.address.toBase58()} className="rounded-xl border border-slate-200 p-4">
-              <div className="flex flex-wrap items-start gap-4">
-                {ver?.status === "verified" && ver.url && (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={ver.url}
-                    alt="Receipt"
-                    className="h-28 w-20 rounded-lg border border-slate-200 object-cover"
-                  />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-semibold text-slate-400">#{p.id}</span>
-                    <StatusBadge status={p.status} passed={passed} expired={expired} />
-                    {unverified && <UnverifiedTag />}
-                  </div>
-                  <h3 className="mt-1 font-semibold">
-                    {p.kind.type === "payment" && (
-                      <>
-                        {formatTry(p.kind.amount)} → {supplierName(p.kind.recipient)}
-                      </>
+    <>
+      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <h2 className="text-lg font-bold">Open for voting</h2>
+        {open.length === 0 && (
+          <p className="mt-2 text-sm text-slate-500">
+            Nothing to vote on right now. As the Manager, attach a receipt and open a payment proposal.
+          </p>
+        )}
+        <div className="mt-4 space-y-4">
+          {open.map((a) => {
+            const { p } = a;
+            const isMine = roleKeypair && p.proposer.equals(roleKeypair.publicKey);
+            return (
+              <article key={p.address.toBase58()} className="rounded-xl border border-slate-200 p-4">
+                <div className="flex flex-wrap items-start gap-4">
+                  <ReceiptThumb ver={a.ver} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-400">#{p.id}</span>
+                      <StatusBadge a={a} />
+                      {a.unverified && <UnverifiedTag />}
+                    </div>
+                    <h3 className="mt-1 font-semibold">{title(p)}</h3>
+                    <p className="text-sm text-slate-600">{p.description}</p>
+                    {a.warnings.map((w, i) => (
+                      <Warn key={i}>{w}</Warn>
+                    ))}
+                    {a.aiWarnings.map((w, i) => (
+                      <p key={i} className="mt-1 text-xs text-amber-800">
+                        ⚠ AI warning: {w}
+                      </p>
+                    ))}
+                    {p.kind.type === "payment" && <ReceiptVerification ver={a.ver} hash={p.receiptHash} active />}
+                    {p.kind.type === "payment" && a.ver?.status === "verified" && (
+                      <EInvoiceBadge checks={a.proposalChecks} />
                     )}
-                    {p.kind.type === "changeWallet" && <>Change wallet of flat {p.kind.flatNo}</>}
-                    {p.kind.type === "changeManager" && <>Change manager → {short(p.kind.newManager)}</>}
-                  </h3>
-                  <p className="text-sm text-slate-600">{p.description}</p>
-                  {toManager && (
-                    <Warn>Expense reimbursement: the money will go to the manager&apos;s wallet, not to a supplier.</Warn>
-                  )}
-                  {overMonthlyLimit && (
-                    <Warn>
-                      Over the monthly reimbursement limit: {formatTry(reimbursedBefore)} already requested this month, max{" "}
-                      {formatTry(MONTHLY_REIMBURSEMENT_LIMIT)}. Approving is blocked.
-                    </Warn>
-                  )}
-                  {reimbursementWithoutQr && (
-                    <Warn>A reimbursement needs an e-invoice with a QR code. Approving is blocked.</Warn>
-                  )}
-                  {contentDuplicateOf !== undefined && !duplicateOf && (
-                    <Warn>
-                      Same receipt as proposal #{contentDuplicateOf}: receipt number, date and total match. Approving is
-                      blocked here; residents should reject it.
-                    </Warn>
-                  )}
-                  {!duplicateOf && contentDuplicateOf === undefined && ettnDuplicateOf === undefined && sameAmountAs && (
-                    <Warn>
-                      Possible duplicate of proposal #{sameAmountAs.id}: same amount, same recipient. Compare the two
-                      receipts before approving.
-                    </Warn>
-                  )}
-                  {duplicateOf && (
-                    <Warn>
-                      Duplicate receipt: the same receipt was already used in proposal #{duplicateOf.id}. Approving is
-                      blocked here; residents should reject it.
-                    </Warn>
-                  )}
-                  {stored?.info?.warnings?.map((w, i) => (
-                    <p key={i} className="mt-1 text-xs text-amber-800">
-                      ⚠ AI warning: {w}
-                    </p>
-                  ))}
-                  {p.kind.type === "payment" && (
-                    <ReceiptVerification ver={ver} hash={p.receiptHash} active={p.status === "active"} />
-                  )}
-                  {p.kind.type === "payment" && ver?.status === "verified" && <EInvoiceBadge checks={proposalChecks} />}
-                </div>
+                  </div>
 
-                <div className="w-full sm:w-56">
-                  <VoteBar yes={p.yes} no={p.no} total={state.totalFlats} threshold={state.threshold} />
-                  <p className="mt-1 text-xs text-slate-500">
-                    {p.yes} yes · {p.no} no · {state.threshold} needed
-                  </p>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {typeof role === "number" && p.status === "active" && !expired && p.myVote === null && (
-                      <>
+                  <div className="w-full sm:w-60">
+                    <VoteBar yes={p.yes} no={p.no} total={state.totalFlats} threshold={state.threshold} />
+                    <VoteTotals a={a} threshold={state.threshold} />
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      {a.passed ? (
+                        <span className="text-sm font-semibold text-emerald-800">Voting complete: Approved</span>
+                      ) : (
+                        <>
+                          {typeof role === "number" && p.myVote === null && (
+                            <>
+                              <button
+                                onClick={() => onVote(p, true)}
+                                disabled={!!busy || a.blockApprove}
+                                title={a.blockApprove ? "Blocked by a receipt check" : undefined}
+                                className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                onClick={() => onVote(p, false)}
+                                disabled={!!busy}
+                                className="rounded-lg bg-slate-200 px-3 py-1.5 text-sm font-semibold text-slate-800 hover:bg-slate-300 disabled:opacity-40"
+                              >
+                                Reject
+                              </button>
+                            </>
+                          )}
+                          {typeof role === "number" && p.myVote !== null && (
+                            <span className="text-sm text-slate-600">You have voted.</span>
+                          )}
+                          {role === "manager" && (
+                            <span className="text-xs text-slate-500">Managers don&apos;t vote. Switch to a flat.</span>
+                          )}
+                        </>
+                      )}
+                      {roleKeypair && a.passed && (
                         <button
-                          onClick={() => onVote(p, true)}
-                          disabled={!!busy || blockApprove}
-                          title={blockApprove ? "This receipt was already used in another proposal" : undefined}
-                          className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
-                        >
-                          Approve
-                        </button>
-                        <button
-                          onClick={() => onVote(p, false)}
+                          onClick={() => onExecute(p)}
                           disabled={!!busy}
-                          className="rounded-lg bg-slate-200 px-3 py-1.5 text-sm font-semibold text-slate-800 hover:bg-slate-300 disabled:opacity-40"
+                          className="rounded-lg bg-violet-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-violet-800 disabled:opacity-40"
                         >
-                          Reject
+                          {p.kind.type === "payment" ? "Pay now" : "Execute"}
                         </button>
-                      </>
-                    )}
-                    {typeof role === "number" && p.myVote !== null && (
-                      <span className="text-sm text-slate-600">
-                        Your vote: <b>{p.myVote ? "Yes" : "No"}</b>
-                      </span>
-                    )}
-                    {role === "manager" && p.status === "active" && !passed && (
-                      <span className="text-xs text-slate-500">Managers don&apos;t vote. Switch to a flat.</span>
-                    )}
-                    {roleKeypair && p.status === "active" && passed && (
-                      <button
-                        onClick={() => onExecute(p)}
-                        disabled={!!busy}
-                        className="rounded-lg bg-violet-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-violet-800 disabled:opacity-40"
-                      >
-                        {p.kind.type === "payment" ? "Pay now" : "Execute"}
-                      </button>
-                    )}
-                    {isMine && p.status === "active" && (
-                      <button
-                        onClick={() => onCancel(p)}
-                        disabled={!!busy}
-                        className="text-xs text-slate-400 hover:text-red-600"
-                      >
-                        Withdraw
-                      </button>
-                    )}
+                      )}
+                      {isMine && (
+                        <button
+                          onClick={() => onCancel(p)}
+                          disabled={!!busy}
+                          className="text-xs text-slate-400 hover:text-red-600"
+                        >
+                          Withdraw
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            </article>
-          );
-        })}
-      </div>
-    </section>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <h2 className="text-lg font-bold">Completed</h2>
+        {done.length === 0 && <p className="mt-2 text-sm text-slate-500">No completed proposals yet.</p>}
+        <ul className="mt-3 divide-y divide-slate-100">
+          {done.map((a) => {
+            const { p } = a;
+            const isOpen = openDetail === p.id;
+            return (
+              <li key={p.address.toBase58()} className="py-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-xs font-semibold text-slate-400">#{p.id}</span>
+                  <StatusBadge a={a} />
+                  {a.unverified && <UnverifiedTag />}
+                  <span className="min-w-0 flex-1 truncate font-medium">{title(p)}</span>
+                  <span className="text-xs text-slate-500">
+                    {p.yes} Yes · {p.no} No · {a.notVoted} not voted
+                  </span>
+                  <button
+                    onClick={() => setOpenDetail(isOpen ? null : p.id)}
+                    aria-expanded={isOpen}
+                    aria-label={`Details of proposal #${p.id}`}
+                    className={`grid h-7 w-7 place-items-center rounded-full border text-sm font-semibold italic ${
+                      isOpen ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 text-slate-600 hover:border-emerald-700"
+                    }`}
+                  >
+                    i
+                  </button>
+                </div>
+                {isOpen && <ProposalDetail a={a} totalFlats={state.totalFlats} />}
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+    </>
+  );
+}
+
+/** Details of a completed proposal. Shows vote totals only, never who voted how. */
+function ProposalDetail({ a, totalFlats }: { a: Analysis; totalFlats: number }) {
+  const { p } = a;
+  const fmt = (sec: number) =>
+    new Date(sec * 1000).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+  const opened = p.deadline - VOTING_PERIOD;
+  const outcome =
+    p.status === "executed"
+      ? p.kind.type === "payment"
+        ? "Approved and paid"
+        : "Approved and executed"
+      : p.status === "cancelled"
+        ? "Withdrawn / closed"
+        : a.rejected
+          ? "Rejected by the flats"
+          : "Voting period ended without a majority";
+  return (
+    <div className="mt-3 grid gap-4 rounded-xl bg-slate-50 p-4 text-sm sm:grid-cols-[1fr_auto]">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5">
+        <dt className="text-slate-500">Outcome</dt>
+        <dd className="font-medium">{outcome}</dd>
+        <dt className="text-slate-500">Votes</dt>
+        <dd>
+          {p.yes} Yes · {p.no} No · {a.notVoted} not voted (of {totalFlats} flats)
+        </dd>
+        <dt className="text-slate-500">Opened</dt>
+        <dd>{fmt(opened)}</dd>
+        <dt className="text-slate-500">Voting deadline</dt>
+        <dd>{fmt(p.deadline)}</dd>
+        {p.kind.type === "payment" && (
+          <>
+            <dt className="text-slate-500">Amount</dt>
+            <dd className="font-medium">{formatTry(p.kind.amount)}</dd>
+            <dt className="text-slate-500">Paid to</dt>
+            <dd>{a.payeeName}</dd>
+          </>
+        )}
+        <dt className="text-slate-500">Description</dt>
+        <dd>{p.description || "-"}</dd>
+        {p.kind.type === "payment" && (
+          <>
+            <dt className="text-slate-500">Receipt</dt>
+            <dd>
+              <ReceiptVerification ver={a.ver} hash={p.receiptHash} active={false} />
+              {a.ver?.status === "verified" && <EInvoiceBadge checks={a.proposalChecks} />}
+            </dd>
+          </>
+        )}
+      </dl>
+      {a.ver?.status === "verified" && a.ver.url && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={a.ver.url} alt="Receipt" className="h-56 w-auto rounded-lg border border-slate-200 bg-white object-contain" />
+      )}
+    </div>
+  );
+}
+
+function ReceiptThumb({ ver }: { ver?: VerifiedReceipt }) {
+  if (ver?.status !== "verified" || !ver.url) return null;
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={ver.url} alt="Receipt" className="h-28 w-20 rounded-lg border border-slate-200 object-cover" />;
+}
+
+/** Vote counts only; who voted how is never shown. */
+function VoteTotals({ a, threshold }: { a: Analysis; threshold: number }) {
+  return (
+    <p className="mt-1 text-xs text-slate-500">
+      {a.p.yes} Yes · {a.p.no} No · {a.notVoted} not voted · {threshold} needed
+    </p>
   );
 }
 
@@ -1485,21 +1605,27 @@ function EInvoicePanel({
       </div>
     );
   const overall = summarize(checks);
+  const blocking = blockingFailures(checks).length > 0;
+  const dataBroken = checks.some((c) => c.status === "fail" && !c.blocking);
   const box =
     overall === "ok"
       ? "border-emerald-200 bg-emerald-50"
       : overall === "warn"
         ? "border-amber-200 bg-amber-50"
         : "border-red-200 bg-red-50";
+  const headline =
+    overall === "ok"
+      ? "✓ e-Invoice QR verified"
+      : overall === "warn"
+        ? "⚠ e-Invoice QR read, with warnings"
+        : blocking && dataBroken
+          ? "✗ Can't be used for this payment, and the invoice data looks fake or altered"
+          : blocking
+            ? "✗ This invoice can't be used for this payment"
+            : "✗ The invoice data looks fake or altered";
   return (
     <div className={`rounded-xl border p-3 text-sm ${box}`}>
-      <p className="font-semibold text-slate-900">
-        {overall === "ok"
-          ? "✓ e-Invoice QR verified"
-          : overall === "warn"
-            ? "⚠ e-Invoice QR read, with warnings"
-            : "✗ e-Invoice QR failed the checks: this receipt looks fake or altered"}
-      </p>
+      <p className="font-semibold text-slate-900">{headline}</p>
       <ul className="mt-2 space-y-1">
         {checks.map((c) => (
           <li key={c.label} className="flex gap-2">
@@ -1561,11 +1687,11 @@ function EInvoiceBadge({ checks }: { checks: Check[] | null }) {
 function ReceiptVerification({ ver, hash, active }: { ver?: VerifiedReceipt; hash: string; active: boolean }) {
   const fingerprint = <span className="font-mono text-[10px] text-slate-400">SHA-256 {hash.slice(0, 16)}…</span>;
   if (!ver)
-    return <p className="mt-1 text-xs text-slate-500">Verifying the receipt file against the on-chain fingerprint… {fingerprint}</p>;
+    return <p className="mt-1 text-xs text-slate-500">Verifying the receipt file against its recorded fingerprint… {fingerprint}</p>;
   if (ver.status === "verified")
     return (
       <p className="mt-1 text-xs font-medium text-emerald-700">
-        ✓ Receipt file matches the on-chain fingerprint{" "}
+        ✓ Receipt file matches its recorded fingerprint{" "}
         <a href={ver.url} download={`receipt-${hash.slice(0, 12)}.jpg`} className="font-normal underline decoration-dotted">
           download it
         </a>{" "}
@@ -1575,8 +1701,8 @@ function ReceiptVerification({ ver, hash, active }: { ver?: VerifiedReceipt; has
   if (ver.status === "mismatch")
     return (
       <Warn>
-        The stored receipt file does NOT match the fingerprint on-chain. It may have been swapped: approving is blocked
-        here.
+        The stored receipt file does NOT match its recorded fingerprint. It may have been swapped: approving is
+        blocked here.
       </Warn>
     );
   return (
@@ -1587,15 +1713,27 @@ function ReceiptVerification({ ver, hash, active }: { ver?: VerifiedReceipt; has
   );
 }
 
-function StatusBadge({ status, passed, expired }: { status: ProposalView["status"]; passed: boolean; expired: boolean }) {
+function StatusBadge({ a }: { a: Analysis }) {
   const map = {
     executed: ["Paid / executed", "bg-emerald-100 text-emerald-800"],
-    cancelled: ["Closed", "bg-slate-200 text-slate-600"],
-    passed: ["Approved, ready to execute", "bg-violet-100 text-violet-800"],
+    cancelled: ["Withdrawn", "bg-slate-200 text-slate-600"],
+    passed: ["Approved, ready to pay", "bg-violet-100 text-violet-800"],
+    rejected: ["Rejected", "bg-red-100 text-red-800"],
     expired: ["Voting ended", "bg-slate-200 text-slate-600"],
     active: ["Voting", "bg-amber-100 text-amber-800"],
   } as const;
-  const key = status !== "active" ? status : passed ? "passed" : expired ? "expired" : "active";
+  const key =
+    a.p.status === "executed"
+      ? "executed"
+      : a.p.status === "cancelled"
+        ? "cancelled"
+        : a.passed
+          ? "passed"
+          : a.rejected
+            ? "rejected"
+            : a.expired
+              ? "expired"
+              : "active";
   const [label, cls] = map[key];
   return <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${cls}`}>{label}</span>;
 }
@@ -1617,45 +1755,6 @@ function VoteBar({ yes, no, total, threshold }: { yes: number; no: number; total
   );
 }
 
-// --- Flats ---
-
-function FlatsTable({ state, role }: { state: ChainState; role: Role }) {
-  return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-      <h2 className="text-lg font-bold">Flats</h2>
-      <table className="mt-3 w-full text-sm">
-        <thead className="text-left text-slate-500">
-          <tr>
-            <th className="py-2">Flat</th>
-            <th>Wallet</th>
-            <th className="text-right">Dues paid</th>
-          </tr>
-        </thead>
-        <tbody>
-          {state.flats.map((f) => (
-            <tr key={f.no} className={`border-t border-slate-100 ${role === f.no ? "bg-emerald-50" : ""}`}>
-              <td className="py-2 font-medium">
-                Flat {f.no} {role === f.no && <span className="text-xs text-emerald-700">(you)</span>}
-              </td>
-              <td>
-                <a
-                  href={explorerAddress(f.owner.toBase58())}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-mono text-xs text-slate-600 underline decoration-dotted"
-                >
-                  {short(f.owner)}
-                </a>
-              </td>
-              <td className="text-right tabular-nums">{formatTry(f.totalPaid)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </section>
-  );
-}
-
 // --- Attack attempts ---
 
 function AttackCard({ busy, onWithdraw, onFakeFlat }: { busy: string | null; onWithdraw: () => void; onFakeFlat: () => void }) {
@@ -1663,8 +1762,8 @@ function AttackCard({ busy, onWithdraw, onFakeFlat }: { busy: string | null; onW
     <section className="rounded-2xl border border-red-200 bg-red-50 p-6">
       <h2 className="text-lg font-bold text-red-900">Dishonest manager test</h2>
       <p className="text-sm text-red-800">
-        Try to cheat the system. These are real transactions signed by the manager&apos;s key; the program
-        must reject them. The result appears in the activity log.
+        Try to cheat the system with the manager&apos;s own access. The rules must reject both; the result appears at
+        the bottom of the screen.
       </p>
       <div className="mt-4 flex flex-wrap gap-3">
         <button
@@ -1686,40 +1785,29 @@ function AttackCard({ busy, onWithdraw, onFakeFlat }: { busy: string | null; onW
   );
 }
 
-// --- Activity log ---
+// --- Status notice (replaces the activity log) ---
 
-function ActivityLog({ logs, busy }: { logs: LogEntry[]; busy: string | null }) {
+/** Latest result of an action, shown briefly at the bottom of the screen. */
+function Notice({ notice, busy, onClose }: { notice: LogEntry | null; busy: string | null; onClose: () => void }) {
+  if (!notice && !busy) return null;
+  const cls = busy
+    ? "border-violet-200 bg-white text-violet-900"
+    : notice?.kind === "err"
+      ? "border-red-200 bg-red-50 text-red-900"
+      : notice?.kind === "ok"
+        ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+        : "border-slate-200 bg-white text-slate-800";
   return (
-    <aside className="h-fit rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:sticky lg:top-6">
-      <div className="flex items-center justify-between">
-        <h2 className="font-bold">Activity log</h2>
-        {busy && <span className="animate-pulse text-xs text-violet-700">{busy}…</span>}
+    <div className="fixed inset-x-0 bottom-4 z-20 flex justify-center px-4" role="status" aria-live="polite">
+      <div className={`flex max-w-2xl items-start gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg ${cls}`}>
+        {busy && <span className="mt-1 h-2 w-2 shrink-0 animate-pulse rounded-full bg-violet-600" />}
+        <span className="min-w-0 flex-1">{busy && !notice ? `${busy}…` : notice?.msg}</span>
+        {!busy && (
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-700" aria-label="Dismiss">
+            ×
+          </button>
+        )}
       </div>
-      <p className="text-xs text-slate-500">Each line is a Solana transaction. Open the link to verify it yourself.</p>
-      <ul className="mt-3 max-h-[70vh] space-y-2 overflow-y-auto text-sm">
-        {logs.length === 0 && <li className="text-slate-400">No activity yet.</li>}
-        {logs.map((l, i) => (
-          <li
-            key={i}
-            className={`rounded-lg px-3 py-2 ${
-              l.kind === "ok" ? "bg-emerald-50" : l.kind === "err" ? "bg-red-50 text-red-900" : "bg-slate-50"
-            }`}
-          >
-            <span className="mr-2 font-mono text-[10px] text-slate-400">{l.time}</span>
-            {l.msg}
-            {l.sig && (
-              <a
-                href={explorerTx(l.sig)}
-                target="_blank"
-                rel="noreferrer"
-                className="ml-1 whitespace-nowrap text-xs text-violet-700 underline"
-              >
-                tx ↗
-              </a>
-            )}
-          </li>
-        ))}
-      </ul>
-    </aside>
+    </div>
   );
 }

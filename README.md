@@ -219,9 +219,9 @@ Environment variables (see `.env.example`):
 2. **Attack:** the manager tries to add a 6th flat and to withdraw from the vault directly — both rejected by the program.
 3. Click **Use a sample receipt** (or upload a photo) → AI reads the Turkish receipt (*"Asansör Bakım Ltd. Şti., ₺1,440 incl. VAT"*), fills the form in English and flags anything odd.
 4. 2/5 approvals: nothing moves. 3/5: payment goes to the vendor automatically.
-5. Open the transaction on Solana Explorer: *"Where did our dues go? Right here."*
+5. Open the paid proposal under **Completed** with the (i) button: outcome, vote totals, dates, amount, payee and the verified receipt. Everything is also on Solana Explorer for anyone who wants to check the chain directly.
 
-Switch roles (Manager, Flat 1–5, Auditor) from the top bar to see each perspective. A step-by-step guide at the top of the demo always shows what to do next, and every resident's browser downloads each receipt file and re-hashes it against the on-chain fingerprint before they vote.
+Switch roles (Manager, Flat 1–5, Auditor) from the top bar to see each perspective. A step-by-step guide at the top of the demo always shows what to do next, and every resident's browser downloads each receipt file and re-hashes it against the on-chain fingerprint before they vote. The resident-facing app deliberately hides blockchain details (no wallet addresses, explorer links or network names): residents see a simple dues app, while everything stays verifiable on-chain.
 
 ---
 
@@ -250,6 +250,11 @@ What a resident has to trust, and what they can check for themselves.
 | **Demo wallets** live in the browser and are funded by a sponsor wallet | Demo convenience only | Embedded wallets (phone login) per resident |
 | **Invoice authenticity** is checked offline (QR consistency) | A perfectly forged QR would pass | Fetch the invoice from e-invoice integrator APIs by ETTN (see below) |
 
+### Vote privacy and when a vote is decided
+
+- **Privacy.** The app never shows who voted how: residents see only totals ("3 Yes · 1 No · 1 not voted"), and a flat sees only that it has voted. **On-chain, votes are public:** each `VoteRecord` stores the flat number, the voter's wallet address, yes/no and the time, and the transaction log names the flat. Anyone reading the chain can link a vote to a flat's wallet. Fully secret ballots (e.g. encrypted or zero-knowledge voting) are on the roadmap.
+- **Decision.** A payment can be executed as soon as yes votes reach the threshold (3 of 5); later "no" votes can't undo that. With 3 "no" votes the threshold can no longer be reached, so the proposal is effectively rejected. The app closes voting at that point and shows *Voting complete: Approved* or moves the proposal to *Completed* as *Rejected*. **The program itself still accepts votes until the deadline** (they can't change the outcome); closing votes on-chain at the decision point needs a program upgrade and is on the roadmap.
+
 ## Principle: verify at the source, never ask users for documents
 
 Trust comes from reading data where it is created, not from files people upload.
@@ -273,6 +278,7 @@ The on-chain `receipt_hash` field already fits this: today it holds the SHA-256 
 | Bank side | Not connected (devnet token) | Open banking APIs confirm balances and transfers at the source |
 | Suppliers | Fixed demo registry with tax ids | **Propose a new supplier** by vote: name, VKN and wallet go into an on-chain registry once a majority approves |
 | Rules (building VKN, reimbursement cap) | Enforced in the app | Stored in the Apartment account and enforced by the program |
+| Voting | Open on-chain, totals-only in the app; app closes voting once decided | Secret ballots; the program closes voting at the decision point |
 | Voting weight | 1 flat = 1 vote | Land share (*arsa payı*) as in the Condominium Law |
 | Small expenses | Every payment voted | Monthly fast-spend limit for emergencies |
 

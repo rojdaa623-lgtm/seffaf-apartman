@@ -321,7 +321,7 @@ function TryIt() {
     ["Set up", "One click builds a 5-flat building with funded test wallets (≈ 1 minute)."],
     ["Propose", "As the Manager, use the sample receipt and open a payment proposal."],
     ["Vote", "Switch to Flat 1, 2 and 3 and approve. Watch the bar cross the line."],
-    ["Pay & verify", "Pay the supplier, then open the transaction on Solana Explorer."],
+    ["Pay & check", "Pay the supplier, then open it under Completed with the (i) button."],
     ["Try to cheat", "As the Manager, try to empty the vault or add a fake flat. Both are rejected."],
   ];
   return (

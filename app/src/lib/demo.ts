@@ -137,7 +137,7 @@ export async function setupDemo(log: (msg: string, sig?: string) => void): Promi
   const residents = Array.from({ length: FLAT_COUNT }, () => Keypair.generate());
   const supplierKps = SUPPLIER_NAMES.map(() => Keypair.generate());
 
-  log("Sending test SOL to the demo wallets…");
+  log("Preparing the demo accounts…");
   if (IS_LOCAL) {
     await airdrop(manager.publicKey, 20);
     for (const r of residents) await airdrop(r.publicKey, 2);
@@ -154,7 +154,7 @@ export async function setupDemo(log: (msg: string, sig?: string) => void): Promi
     const data = await res.json();
     if (data.configured === false) throw new Error("Sponsor wallet is not configured (SPONSOR_SECRET_KEY).");
     if (data.error) throw new Error(data.error);
-    log("Test SOL sent.", data.signature);
+    log("Demo accounts ready.", data.signature);
   }
 
   log("Creating the tTRY test token (2 decimals)…");
