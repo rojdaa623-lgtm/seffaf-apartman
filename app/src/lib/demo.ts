@@ -143,6 +143,29 @@ export function clearDemo() {
   }
 }
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Runs one setup step, retrying with growing pauses (2, 4, 8, 16, 32 s) when the public test
+ * network is rate-limiting or slow. If a retried step reports "already in use", the earlier
+ * attempt actually landed, so it counts as done.
+ */
+async function retryWhenBusy<T>(what: string, step: () => Promise<T>, log: (msg: string) => void): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await step();
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      if (attempt > 0 && msg.includes("already in use")) return undefined as T;
+      const busy = /429|rate limit|Too Many Requests|fetch failed|timed out|Blockhash not found|block height exceeded/i.test(msg);
+      if (!busy || attempt >= 5) throw e;
+      const wait = 2 ** (attempt + 1);
+      log(`The test network is busy; retrying ${what} in ${wait} s…`);
+      await sleep(wait * 1000);
+    }
+  }
+}
+
 /**
  * Sets up the demo building end to end:
  * wallets -> test SOL -> tTRY token -> apartment + vault -> flats -> lock -> dues.
@@ -181,64 +204,51 @@ export async function setupDemo(
     log("Demo accounts ready.", data.signature);
   }
 
+  // Public devnet RPCs rate-limit bursts (HTTP 429). Each step is retried with growing pauses.
+  const busy = <T,>(what: string, step: () => Promise<T>) => retryWhenBusy(what, step, log);
+
   log("Creating the tTRY test token (2 decimals)…");
-  const mint = await createMint(connection, manager, manager.publicKey, null, DECIMALS);
+  const mint = await busy("the test token", () =>
+    createMint(connection, manager, manager.publicKey, null, DECIMALS),
+  );
 
   const apartment = pda.apartment(manager.publicKey);
   const vault = pda.vault(apartment);
   const mp = programFor(manager);
 
   log("Creating the apartment and its shared vault…");
-  let sig = await mp.methods
-    .initApartment("Cinar Apartments", totalFlats, new BN(MONTHLY_DUES), new BN(VOTING_PERIOD))
-    .accountsPartial({
-      creator: manager.publicKey,
-      apartment,
-      mint,
-      vault,
-      tokenProgram: TOKEN_PROGRAM_ID,
-    })
-    .rpc();
+  let sig = await busy("the apartment", () =>
+    mp.methods
+      .initApartment("Cinar Apartments", totalFlats, new BN(MONTHLY_DUES), new BN(VOTING_PERIOD))
+      .accountsPartial({ creator: manager.publicKey, apartment, mint, vault, tokenProgram: TOKEN_PROGRAM_ID })
+      .rpc(),
+  );
   log("Apartment created. The vault is owned by the program; nobody holds its key.", sig);
 
-  for (let i = 0; i < FLAT_COUNT; i++) {
-    const flatNo = i + 1;
-    sig = await mp.methods
-      .registerFlat(flatNo, residents[i].publicKey)
-      .accountsPartial({
-        manager: manager.publicKey,
-        apartment,
-        flat: pda.flat(apartment, flatNo),
-      })
-      .rpc();
-    log(`Flat ${flatNo} registered.`, sig);
-  }
-  if (walletFlat) {
-    sig = await mp.methods
-      .registerFlat(walletFlat.flatNo, walletFlat.owner)
-      .accountsPartial({
-        manager: manager.publicKey,
-        apartment,
-        flat: pda.flat(apartment, walletFlat.flatNo),
-      })
-      .rpc();
-    log(`Flat ${walletFlat.flatNo} registered to your wallet.`, sig);
+  const owners: { flatNo: number; owner: PublicKey; mine: boolean }[] = [
+    ...residents.map((r, i) => ({ flatNo: i + 1, owner: r.publicKey, mine: false })),
+    ...(walletFlat ? [{ flatNo: walletFlat.flatNo, owner: walletFlat.owner, mine: true }] : []),
+  ];
+  for (const f of owners) {
+    sig = await busy(`flat ${f.flatNo}`, () =>
+      mp.methods
+        .registerFlat(f.flatNo, f.owner)
+        .accountsPartial({ manager: manager.publicKey, apartment, flat: pda.flat(apartment, f.flatNo) })
+        .rpc(),
+    );
+    log(f.mine ? `Flat ${f.flatNo} registered to your wallet.` : `Flat ${f.flatNo} registered.`, sig);
   }
 
-  sig = await mp.methods
-    .finalizeSetup()
-    .accountsPartial({ manager: manager.publicKey, apartment })
-    .rpc();
+  sig = await busy("the setup lock", () =>
+    mp.methods.finalizeSetup().accountsPartial({ manager: manager.publicKey, apartment }).rpc(),
+  );
   log("Setup locked. From now on every change needs a vote.", sig);
 
   log("Preparing supplier accounts…");
   const suppliers: Supplier[] = [];
   for (let i = 0; i < SUPPLIER_NAMES.length; i++) {
-    const ata = await getOrCreateAssociatedTokenAccount(
-      connection,
-      manager,
-      mint,
-      supplierKps[i].publicKey,
+    const ata = await busy("a supplier account", () =>
+      getOrCreateAssociatedTokenAccount(connection, manager, mint, supplierKps[i].publicKey),
     );
     suppliers.push({ name: SUPPLIER_NAMES[i], keypair: supplierKps[i], tokenAccount: ata.address });
   }
@@ -249,39 +259,47 @@ export async function setupDemo(
   log("Residents are paying their dues…");
   for (let i = 0; i < FLAT_COUNT; i++) {
     const r = residents[i];
-    const ata = await getOrCreateAssociatedTokenAccount(connection, manager, mint, r.publicKey);
-    await mintTo(connection, manager, mint, ata.address, manager, MONTHLY_DUES);
-    sig = await programFor(r)
-      .methods.payDues(new BN(MONTHLY_DUES))
-      .accountsPartial({
-        payer: r.publicKey,
-        apartment,
-        flat: pda.flat(apartment, i + 1),
-        mint,
-        payerToken: ata.address,
-        vault,
-        tokenProgram: TOKEN_PROGRAM_ID,
-      })
-      .rpc();
+    const ata = await busy("a token account", () =>
+      getOrCreateAssociatedTokenAccount(connection, manager, mint, r.publicKey),
+    );
+    await busy("test money", () => mintTo(connection, manager, mint, ata.address, manager, MONTHLY_DUES));
+    sig = await busy(`flat ${i + 1}'s dues`, () =>
+      programFor(r)
+        .methods.payDues(new BN(MONTHLY_DUES))
+        .accountsPartial({
+          payer: r.publicKey,
+          apartment,
+          flat: pda.flat(apartment, i + 1),
+          mint,
+          payerToken: ata.address,
+          vault,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .rpc(),
+    );
     log(`Flat ${i + 1} paid its dues (1,000 tTRY).`, sig);
   }
   if (walletFlat) {
     // Anyone may pay dues on behalf of a flat; here the manager pays for the wallet-owned flat,
     // so the visitor's wallet never needs test tokens.
-    const ata = await getOrCreateAssociatedTokenAccount(connection, manager, mint, manager.publicKey);
-    await mintTo(connection, manager, mint, ata.address, manager, MONTHLY_DUES);
-    sig = await mp.methods
-      .payDues(new BN(MONTHLY_DUES))
-      .accountsPartial({
-        payer: manager.publicKey,
-        apartment,
-        flat: pda.flat(apartment, walletFlat.flatNo),
-        mint,
-        payerToken: ata.address,
-        vault,
-        tokenProgram: TOKEN_PROGRAM_ID,
-      })
-      .rpc();
+    const ata = await busy("a token account", () =>
+      getOrCreateAssociatedTokenAccount(connection, manager, mint, manager.publicKey),
+    );
+    await busy("test money", () => mintTo(connection, manager, mint, ata.address, manager, MONTHLY_DUES));
+    sig = await busy(`flat ${walletFlat.flatNo}'s dues`, () =>
+      mp.methods
+        .payDues(new BN(MONTHLY_DUES))
+        .accountsPartial({
+          payer: manager.publicKey,
+          apartment,
+          flat: pda.flat(apartment, walletFlat.flatNo),
+          mint,
+          payerToken: ata.address,
+          vault,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .rpc(),
+    );
     log(`Dues paid for flat ${walletFlat.flatNo} (1,000 tTRY).`, sig);
   }
 

@@ -11,13 +11,13 @@ import {
   TOKEN_PROGRAM_ID,
   Transaction,
   connection,
-  connectBrowserWallet,
   explainError,
   formatTry,
   getOrCreateAssociatedTokenAccount,
   KURUS,
   pda,
   programFor,
+  programForWallet,
   sendAndConfirmTransaction,
   short,
   tokenBalance,
@@ -36,6 +36,8 @@ import {
   setupDemo,
 } from "@/lib/demo";
 import Logo from "./Logo";
+import WalletButton from "./WalletButton";
+import type { ConnectedWallet } from "@/lib/wallets";
 import { makeSampleReceipt } from "@/lib/sampleReceipt";
 import {
   Check,
@@ -160,6 +162,15 @@ export default function Dashboard() {
   const [netError, setNetError] = useState<string | null>(null);
   const [notice, setNotice] = useState<LogEntry | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // The visitor's own browser wallet (Phantom, Solflare, …), if connected. Never holds a key here.
+  const [wallet, setWallet] = useState<ConnectedWallet | null>(null);
+  const [pickerRequest, setPickerRequest] = useState(0);
+  const [pickerHint, setPickerHint] = useState<string | null>(null);
+  const autoRoleFor = useRef<string | null>(null);
+  const onWalletChange = useCallback((w: ConnectedWallet | null) => {
+    setWallet(w);
+    setPickerHint(null);
+  }, []);
   const [receipts, setReceipts] = useState<Record<string, StoredReceipt>>(() => loadReceipts());
   // Receipt hashes already looked up on the server (Neon): not asked again on every refresh.
   const askedReceipts = useRef<Set<string>>(new Set());
@@ -278,12 +289,24 @@ export default function Dashboard() {
   useEffect(() => {
     if (!demo) return;
     const first = setTimeout(refresh, 0);
-    const t = setInterval(refresh, 4000);
+    const t = setInterval(refresh, 8000); // gentle on public test-network rate limits
     return () => {
       clearTimeout(first);
       clearInterval(t);
     };
   }, [demo, refresh]);
+
+  // When a connected wallet turns out to own a flat, act as that flat (once per wallet).
+  useEffect(() => {
+    if (!wallet || !state) return;
+    const key = wallet.publicKey.toBase58();
+    if (autoRoleFor.current === key) return;
+    const no = state.flats.find((f) => f.owner.equals(wallet.publicKey))?.no;
+    if (no === undefined) return;
+    autoRoleFor.current = key;
+    const t = setTimeout(() => setRole(no), 0);
+    return () => clearTimeout(t);
+  }, [wallet, state]);
 
   // Verify every payment proposal's receipt file in this browser (re-try missing ones now and then).
   useEffect(() => {
@@ -354,28 +377,34 @@ export default function Dashboard() {
 
   async function vote(p: ProposalView, approve: boolean) {
     if (!demo || typeof role !== "number") return;
-    const wf = demo.walletFlat;
-    if (wf && role === wf.flatNo) {
-      // This flat belongs to the visitor's own wallet: the app has no key, the wallet signs.
+    if (!demo.residents[role - 1]) {
+      // This flat has no key in the app: it belongs to the visitor's own wallet, which must sign.
+      const flatNo = role;
+      const owner = state?.flats.find((f) => f.no === flatNo)?.owner ?? demo.walletFlat?.owner;
+      if (!wallet) {
+        setPickerHint(`Connect the wallet that owns flat ${flatNo} to vote.`);
+        setPickerRequest((n) => n + 1);
+        return;
+      }
+      if (!owner || !wallet.publicKey.equals(owner)) {
+        log(`The connected wallet is not the registered owner of flat ${flatNo}. Switch accounts in your wallet.`, "err");
+        return;
+      }
+      const w = wallet;
       await run(
         "Waiting for your wallet",
-        async () => {
-          const { publicKey, program } = await connectBrowserWallet();
-          if (!publicKey.equals(wf.owner)) {
-            throw new Error(`The connected wallet is not the registered owner of flat ${wf.flatNo}. Switch accounts in your wallet.`);
-          }
-          return program.methods
-            .castVote(approve)
+        () =>
+          programForWallet(w)
+            .methods.castVote(approve)
             .accountsPartial({
-              voter: publicKey,
+              voter: w.publicKey,
               apartment: demo.apartment,
               proposal: p.address,
-              flat: pda.flat(demo.apartment, wf.flatNo),
-              voteRecord: pda.vote(p.address, wf.flatNo),
+              flat: pda.flat(demo.apartment, flatNo),
+              voteRecord: pda.vote(p.address, flatNo),
             })
-            .rpc();
-        },
-        `Flat ${wf.flatNo} voted ${approve ? "YES" : "NO"} on proposal #${p.id}, signed in your wallet.`,
+            .rpc(),
+        `Flat ${flatNo} voted ${approve ? "YES" : "NO"} on proposal #${p.id}, signed in your wallet.`,
       );
       return;
     }
@@ -551,6 +580,9 @@ export default function Dashboard() {
     if (key && contentFirstUse[key] === undefined) contentFirstUse[key] = p.id;
   }
 
+  // The flat (if any) whose on-chain owner is the connected wallet.
+  const walletFlatNo = wallet && state ? state.flats.find((f) => f.owner.equals(wallet.publicKey))?.no : undefined;
+
   const supplierName = (pk: PublicKey) => {
     if (!demo) return short(pk);
     if (pk.equals(demo.manager.publicKey)) return REIMBURSEMENT_LABEL;
@@ -565,11 +597,21 @@ export default function Dashboard() {
         role={role}
         setRole={setRole}
         onReset={handleReset}
+        walletFlatNo={walletFlatNo}
+        walletSlot={
+          <WalletButton
+            wallet={wallet}
+            onChange={onWalletChange}
+            flatLabel={walletFlatNo !== undefined ? `Flat ${walletFlatNo}` : null}
+            openRequest={pickerRequest}
+            hint={pickerHint}
+          />
+        }
       />
 
       <main className="mx-auto max-w-5xl px-4 py-6 pb-24">
         <div className="min-w-0 space-y-6">
-          {!demo && <SetupCard onSetup={handleSetup} busy={busy} />}
+          {!demo && <SetupCard onSetup={handleSetup} busy={busy} connected={wallet?.publicKey ?? null} />}
 
           {demo && netError && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
@@ -610,7 +652,7 @@ export default function Dashboard() {
                 ettnFirstUse={ettnFirstUse}
                 contentFirstUse={contentFirstUse}
                 busy={busy}
-                walletFlatNo={demo.walletFlat?.flatNo}
+                walletFlatNo={walletFlatNo ?? demo.walletFlat?.flatNo}
                 supplierName={supplierName}
                 onVote={vote}
                 onExecute={execute}
@@ -651,12 +693,14 @@ function Header(props: {
   role: Role;
   setRole: (r: Role) => void;
   onReset: () => void;
+  walletFlatNo?: number;
+  walletSlot: React.ReactNode;
 }) {
-  const { demo, role, setRole, onReset } = props;
+  const { demo, role, setRole, onReset, walletFlatNo, walletSlot } = props;
   const roles: { key: Role; label: string; title: string }[] = [
     { key: "manager", label: "Manager", title: "Proposes payments; cannot spend alone" },
     ...Array.from({ length: demo ? flatCount(demo) : FLAT_COUNT }, (_, i) => {
-      const isWallet = demo?.walletFlat?.flatNo === i + 1;
+      const isWallet = walletFlatNo === i + 1 || demo?.walletFlat?.flatNo === i + 1;
       return {
         key: (i + 1) as Role,
         label: isWallet ? `Flat ${i + 1} · your wallet` : `Flat ${i + 1}`,
@@ -702,12 +746,21 @@ function Header(props: {
             </button>
           </div>
         )}
+        <div className="ml-auto">{walletSlot}</div>
       </div>
     </header>
   );
 }
 
-function SetupCard({ onSetup, busy }: { onSetup: (wallet?: PublicKey) => void; busy: string | null }) {
+function SetupCard({
+  onSetup,
+  busy,
+  connected,
+}: {
+  onSetup: (wallet?: PublicKey) => void;
+  busy: string | null;
+  connected: PublicKey | null;
+}) {
   const [address, setAddress] = useState("");
   let wallet: PublicKey | undefined;
   let addressError = "";
@@ -753,11 +806,19 @@ function SetupCard({ onSetup, busy }: { onSetup: (wallet?: PublicKey) => void; b
           The building then has 6 flats (4 approvals needed). Flat 6&apos;s votes can only be signed in your wallet
           (e.g. Phantom set to Devnet); this app never holds its key.
         </p>
+        {connected && address.trim() !== connected.toBase58() && (
+          <button
+            onClick={() => setAddress(connected.toBase58())}
+            className="mt-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"
+          >
+            Use my connected wallet as flat 6
+          </button>
+        )}
         <input
           id="wallet-flat"
           value={address}
           onChange={(e) => setAddress(e.target.value)}
-          placeholder="Wallet address (public key)"
+          placeholder={connected ? "Or paste another wallet address" : "Connect a wallet (top right) or paste its address"}
           spellCheck={false}
           className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
         />
