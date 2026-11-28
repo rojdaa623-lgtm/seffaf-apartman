@@ -2,10 +2,10 @@
 
 import dynamic from "next/dynamic";
 
-// Uygulama tamamen tarayıcıda çalışır (cüzdanlar, localStorage, Solana bağlantısı).
+// The demo runs entirely in the browser (wallets, localStorage, Solana connection).
 const Dashboard = dynamic(() => import("./Dashboard"), {
   ssr: false,
-  loading: () => <p className="p-8 text-slate-500">Yükleniyor…</p>,
+  loading: () => <p className="p-8 text-slate-500">Loading the demo…</p>,
 });
 
 export default function ClientRoot() {

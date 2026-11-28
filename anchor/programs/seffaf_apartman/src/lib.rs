@@ -1,8 +1,8 @@
 //! Şeffaf Apartman
 //!
-//! Aidatlar yöneticinin hesabına değil, sahibi bu program olan ortak bir kasaya gider.
-//! Kasadan para çıkması (ve sistemin kurallarının değişmesi) için
-//! dairelerin yarısından fazlasının onayı gerekir. Yönetici tek başına para çekemez.
+//! Dues go not to the manager's account but to a shared vault owned by this program.
+//! Moving money out of the vault (or changing the system's rules) requires
+//! approval from more than half of the flats. The manager can never withdraw alone.
 
 pub mod constants;
 pub mod error;
@@ -21,7 +21,7 @@ declare_id!("GdXMRqP1fFbgaLWX7a9pmXtZJvumWGK6vngRn2B5U9UV");
 pub mod seffaf_apartman {
     use super::*;
 
-    /// Apartmanı ve ortak kasayı oluşturur. Toplam daire sayısı burada sabitlenir.
+    /// Creates the apartment and its shared vault. The total number of flats is fixed here.
     pub fn init_apartment(
         ctx: Context<InitApartment>,
         name: String,
@@ -38,22 +38,22 @@ pub mod seffaf_apartman {
         )
     }
 
-    /// Bir daireyi bir cüzdana bağlar (yalnızca kurulumda, daire başına bir kez).
+    /// Links a flat to a wallet (setup only, once per flat).
     pub fn register_flat(ctx: Context<RegisterFlat>, flat_no: u16, owner: Pubkey) -> Result<()> {
         instructions::register_flat::handle_register_flat(ctx, flat_no, owner)
     }
 
-    /// Kurulumu kilitler. Bundan sonra her değişiklik oylamayla.
+    /// Locks setup. From then on every change goes through a vote.
     pub fn finalize_setup(ctx: Context<FinalizeSetup>) -> Result<()> {
         instructions::finalize_setup::handle_finalize_setup(ctx)
     }
 
-    /// Aidatı ortak kasaya yatırır.
+    /// Pays dues into the shared vault.
     pub fn pay_dues(ctx: Context<PayDues>, amount: u64) -> Result<()> {
         instructions::pay_dues::handle_pay_dues(ctx, amount)
     }
 
-    /// Yeni bir öneri açar (harcama, cüzdan değişikliği, yönetici değişikliği).
+    /// Opens a new proposal (payment, wallet change, manager change).
     pub fn create_proposal(
         ctx: Context<CreateProposal>,
         kind: ProposalKind,
@@ -63,17 +63,17 @@ pub mod seffaf_apartman {
         instructions::create_proposal::handle_create_proposal(ctx, kind, receipt_hash, description)
     }
 
-    /// Daire sahibi onay ya da ret verir. Daire başına tek oy.
+    /// A flat owner approves or rejects. One vote per flat.
     pub fn cast_vote(ctx: Context<CastVote>, approve: bool) -> Result<()> {
         instructions::cast_vote::handle_cast_vote(ctx, approve)
     }
 
-    /// Yeterli onay varsa öneriyi uygular. Herkes çağırabilir.
+    /// Executes the proposal if it has enough approvals. Anyone can call it.
     pub fn execute_proposal(ctx: Context<ExecuteProposal>) -> Result<()> {
         instructions::execute_proposal::handle_execute_proposal(ctx)
     }
 
-    /// Öneriyi kapatır (açan kişi geri çeker ya da süresi dolmuş başarısız öneri).
+    /// Closes a proposal (withdrawn by its proposer, or expired without passing).
     pub fn cancel_proposal(ctx: Context<CancelProposal>) -> Result<()> {
         instructions::cancel_proposal::handle_cancel_proposal(ctx)
     }

@@ -5,9 +5,9 @@ use crate::{
     state::{Apartment, Proposal, ProposalStatus},
 };
 
-/// Bir öneriyi kapatır.
-/// - Öneriyi açan kişi, öneri hâlâ aktifken geri çekebilir.
-/// - Süresi dolmuş ve eşiğe ulaşamamış bir öneriyi herkes kapatabilir.
+/// Closes a proposal.
+/// - The proposer can withdraw it while it is still active.
+/// - Anyone can close a proposal that expired without reaching the threshold.
 #[derive(Accounts)]
 pub struct CancelProposal<'info> {
     pub caller: Signer<'info>,

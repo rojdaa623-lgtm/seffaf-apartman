@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Şeffaf Apartman: yerel demo ortamını başlatır (container içinde çalışır).
-#   1) Yerel Solana ağı (kontrat yüklü)  -> http://localhost:8899
-#   2) Arayüz (Next.js)                   -> http://localhost:3000
+# Şeffaf Apartman: starts the local demo environment (runs inside the container).
+#   1) Local Solana validator (program preloaded) -> http://localhost:8899
+#   2) Web app (Next.js)                          -> http://localhost:3000
 #
-# Windows'tan çalıştırmak için:
+# To run it from the host:
 #   docker exec seffaf-dev bash -l /workspace/scripts/dev.sh
 set -e
 
@@ -15,16 +15,16 @@ pkill -f "next dev" 2>/dev/null || true
 sleep 1
 
 if [ ! -f "$SO" ]; then
-  echo "Kontrat derleniyor..."
+  echo "Building the program..."
   (cd /workspace/anchor && anchor build)
 fi
 
-# Docker port yönlendirmesi container'ın ağ arayüzüne gelir; 127.0.0.1'e değil.
-# Bu yüzden ağ, container'ın kendi IP adresine bağlanır.
+# Docker port forwarding arrives on the container's network interface, not 127.0.0.1,
+# so the validator binds to the container's own IP address.
 IP=$(hostname -i | awk '{print $1}')
 RPC="http://$IP:8899"
 
-echo "Yerel Solana ağı başlatılıyor ($RPC)..."
+echo "Starting local Solana validator ($RPC)..."
 nohup solana-test-validator --reset --quiet \
   --ledger /tmp/test-ledger \
   --bind-address "$IP" \
@@ -35,9 +35,9 @@ for i in $(seq 1 60); do
   if solana cluster-version --url "$RPC" >/dev/null 2>&1; then break; fi
   sleep 1
 done
-solana cluster-version --url "$RPC" >/dev/null && echo "Solana ağı hazır."
+solana cluster-version --url "$RPC" >/dev/null && echo "Validator ready."
 
-echo "Arayüz başlatılıyor..."
+echo "Starting the web app..."
 cd /workspace/app
 nohup npx next dev -H 0.0.0.0 -p 3000 > /tmp/next.log 2>&1 &
 
@@ -45,4 +45,4 @@ for i in $(seq 1 90); do
   if curl -s -o /dev/null http://127.0.0.1:3000; then break; fi
   sleep 1
 done
-echo "Hazır: http://localhost:3000"
+echo "Ready: http://localhost:3000"

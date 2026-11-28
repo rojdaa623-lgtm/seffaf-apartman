@@ -1,4 +1,4 @@
-# Şeffaf Apartman geliştirme ortamı
+# Şeffaf Apartman development environment
 # Rust + Solana CLI (Agave) + Anchor (avm) + Node.js 22 + Yarn
 FROM ubuntu:24.04
 
@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     TZ=Europe/Istanbul
 
-# Sistem paketleri (Anchor/Solana derlemesi için gerekenler dahil)
+# System packages (including what Anchor/Solana builds need)
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential pkg-config libudev-dev llvm libclang-dev protobuf-compiler \
       libssl-dev curl ca-certificates git bzip2 jq nano \
@@ -24,17 +24,17 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --pr
     && /root/.cargo/bin/rustup component add rustfmt clippy
 ENV PATH=/root/.cargo/bin:$PATH
 
-# Solana CLI (Agave, stable kanal)
+# Solana CLI (Agave, stable channel)
 RUN sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
 ENV PATH=/root/.local/share/solana/install/active_release/bin:$PATH
 
-# Anchor (avm ile)
+# Anchor (via avm)
 RUN cargo install --git https://github.com/coral-xyz/anchor avm --force --locked \
     && avm install latest \
     && avm use latest
 ENV PATH=/root/.avm/bin:$PATH
 
-# Varsayılan ağ: devnet
+# Default cluster: devnet
 RUN solana config set --url https://api.devnet.solana.com
 
 WORKDIR /workspace

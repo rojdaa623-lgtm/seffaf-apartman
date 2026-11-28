@@ -2,7 +2,7 @@ import path from "node:path";
 import { loadEnvConfig } from "@next/env";
 import type { NextConfig } from "next";
 
-// Ayarlar proje kökündeki tek ".env" dosyasından okunur (Seffaf-Apartman/.env).
+// Settings are read from the single ".env" file at the repository root.
 loadEnvConfig(path.resolve(process.cwd(), ".."));
 
 const nextConfig: NextConfig = {

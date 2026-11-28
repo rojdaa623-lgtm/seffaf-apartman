@@ -16,7 +16,7 @@ export type SeffafApartman = {
     {
       "name": "cancelProposal",
       "docs": [
-        "Öneriyi kapatır (açan kişi geri çeker ya da süresi dolmuş başarısız öneri)."
+        "Closes a proposal (withdrawn by its proposer, or expired without passing)."
       ],
       "discriminator": [
         106,
@@ -49,7 +49,7 @@ export type SeffafApartman = {
     {
       "name": "castVote",
       "docs": [
-        "Daire sahibi onay ya da ret verir. Daire başına tek oy."
+        "A flat owner approves or rejects. One vote per flat."
       ],
       "discriminator": [
         20,
@@ -122,7 +122,7 @@ export type SeffafApartman = {
     {
       "name": "createProposal",
       "docs": [
-        "Yeni bir öneri açar (harcama, cüzdan değişikliği, yönetici değişikliği)."
+        "Opens a new proposal (payment, wallet change, manager change)."
       ],
       "discriminator": [
         132,
@@ -177,13 +177,13 @@ export type SeffafApartman = {
         {
           "name": "vault",
           "docs": [
-            "Kasa bakiyesini kontrol etmek için."
+            "Used to check the vault balance."
           ]
         },
         {
           "name": "proposerFlat",
           "docs": [
-            "Daire sahibi olarak öneri açılıyorsa, öneriyi açanın dairesi."
+            "If the proposer is a flat owner, the proposer's flat."
           ],
           "optional": true
         },
@@ -219,7 +219,7 @@ export type SeffafApartman = {
     {
       "name": "executeProposal",
       "docs": [
-        "Yeterli onay varsa öneriyi uygular. Herkes çağırabilir."
+        "Executes the proposal if it has enough approvals. Anyone can call it."
       ],
       "discriminator": [
         186,
@@ -276,7 +276,7 @@ export type SeffafApartman = {
     {
       "name": "finalizeSetup",
       "docs": [
-        "Kurulumu kilitler. Bundan sonra her değişiklik oylamayla."
+        "Locks setup. From then on every change goes through a vote."
       ],
       "discriminator": [
         201,
@@ -306,7 +306,7 @@ export type SeffafApartman = {
     {
       "name": "initApartment",
       "docs": [
-        "Apartmanı ve ortak kasayı oluşturur. Toplam daire sayısı burada sabitlenir."
+        "Creates the apartment and its shared vault. The total number of flats is fixed here."
       ],
       "discriminator": [
         178,
@@ -322,7 +322,7 @@ export type SeffafApartman = {
         {
           "name": "creator",
           "docs": [
-            "Apartmanı kuran kişi. İlk yönetici olur."
+            "Whoever creates the apartment. Becomes the first manager."
           ],
           "writable": true,
           "signer": true
@@ -356,13 +356,13 @@ export type SeffafApartman = {
         {
           "name": "mint",
           "docs": [
-            "Aidat için kullanılan token (hackathon'da tTRY)."
+            "Token used for dues (tTRY in the hackathon demo)."
           ]
         },
         {
           "name": "vault",
           "docs": [
-            "Ortak kasa. Sahibi apartman PDA'sı: hiçbir kişinin anahtarı yok."
+            "Shared vault. Owned by the apartment PDA: no person holds its key."
           ],
           "writable": true,
           "pda": {
@@ -414,7 +414,7 @@ export type SeffafApartman = {
     {
       "name": "payDues",
       "docs": [
-        "Aidatı ortak kasaya yatırır."
+        "Pays dues into the shared vault."
       ],
       "discriminator": [
         96,
@@ -467,7 +467,7 @@ export type SeffafApartman = {
     {
       "name": "registerFlat",
       "docs": [
-        "Bir daireyi bir cüzdana bağlar (yalnızca kurulumda, daire başına bir kez)."
+        "Links a flat to a wallet (setup only, once per flat)."
       ],
       "discriminator": [
         33,
@@ -495,7 +495,7 @@ export type SeffafApartman = {
         {
           "name": "flat",
           "docs": [
-            "Daire başına tek PDA: aynı daire iki kez kaydedilemez."
+            "One PDA per flat: the same flat cannot be registered twice."
           ],
           "writable": true,
           "pda": {
@@ -712,7 +712,7 @@ export type SeffafApartman = {
     {
       "name": "apartment",
       "docs": [
-        "Bir apartman ve onun ortak kasası.",
+        "An apartment building and its shared vault.",
         "PDA: [\"apartment\", creator]"
       ],
       "type": {
@@ -721,28 +721,28 @@ export type SeffafApartman = {
           {
             "name": "creator",
             "docs": [
-              "Apartmanı kuran kişi (PDA tohumu, değişmez)."
+              "Whoever created the apartment (PDA seed, immutable)."
             ],
             "type": "pubkey"
           },
           {
             "name": "manager",
             "docs": [
-              "Şu anki yönetici. Yalnızca oylamayla değişir."
+              "Current manager. Changes only by vote."
             ],
             "type": "pubkey"
           },
           {
             "name": "mint",
             "docs": [
-              "Aidat token'ı (hackathon'da tTRY)."
+              "Dues token (tTRY in the hackathon demo)."
             ],
             "type": "pubkey"
           },
           {
             "name": "vault",
             "docs": [
-              "Ortak kasa token hesabı. Sahibi bu apartman PDA'sı."
+              "Shared vault token account. Owned by this apartment PDA."
             ],
             "type": "pubkey"
           },
@@ -753,42 +753,42 @@ export type SeffafApartman = {
           {
             "name": "totalFlats",
             "docs": [
-              "Toplam daire sayısı. Kurulumda sabitlenir, asla değişmez."
+              "Total number of flats. Fixed at creation, never changes."
             ],
             "type": "u16"
           },
           {
             "name": "registeredFlats",
             "docs": [
-              "Kurulum sırasında kaydedilen daire sayısı."
+              "Number of flats registered during setup."
             ],
             "type": "u16"
           },
           {
             "name": "monthlyDues",
             "docs": [
-              "Aylık aidat tutarı (token'ın en küçük biriminde)."
+              "Monthly dues amount (in the token's smallest unit)."
             ],
             "type": "u64"
           },
           {
             "name": "votingPeriod",
             "docs": [
-              "Bir önerinin oylamaya açık kalacağı süre (saniye)."
+              "How long a proposal stays open for voting (seconds)."
             ],
             "type": "i64"
           },
           {
             "name": "setupLocked",
             "docs": [
-              "true ise daire kaydı kapalıdır, değişiklikler yalnızca oylamayla yapılır."
+              "If true, flat registration is closed and changes happen only by vote."
             ],
             "type": "bool"
           },
           {
             "name": "proposalCount",
             "docs": [
-              "Açılan öneri sayısı. Yeni önerinin numarası olarak kullanılır."
+              "Number of proposals opened so far. Used as the next proposal's id."
             ],
             "type": "u64"
           },
@@ -802,7 +802,7 @@ export type SeffafApartman = {
     {
       "name": "flat",
       "docs": [
-        "Bir daire ve ona bağlı cüzdan.",
+        "A flat and the wallet linked to it.",
         "PDA: [\"flat\", apartment, flat_no (u16 LE)]"
       ],
       "type": {
@@ -815,21 +815,21 @@ export type SeffafApartman = {
           {
             "name": "flatNo",
             "docs": [
-              "Daire numarası (1..=total_flats)."
+              "Flat number (1..=total_flats)."
             ],
             "type": "u16"
           },
           {
             "name": "owner",
             "docs": [
-              "Bu daire adına oy veren cüzdan."
+              "Wallet that votes on behalf of this flat."
             ],
             "type": "pubkey"
           },
           {
             "name": "totalPaid",
             "docs": [
-              "Bu daire adına kasaya yatırılan toplam aidat."
+              "Total dues paid into the vault for this flat."
             ],
             "type": "u64"
           },
@@ -843,7 +843,7 @@ export type SeffafApartman = {
     {
       "name": "proposal",
       "docs": [
-        "Bir öneri.",
+        "A proposal.",
         "PDA: [\"proposal\", apartment, id (u64 LE)]"
       ],
       "type": {
@@ -872,7 +872,7 @@ export type SeffafApartman = {
           {
             "name": "receiptHash",
             "docs": [
-              "Fiş görselinin SHA-256 hash'i. Fiş sonradan değiştirilirse eşleşmez."
+              "SHA-256 of the receipt image. A swapped receipt will not match."
             ],
             "type": {
               "array": [
@@ -923,7 +923,7 @@ export type SeffafApartman = {
     {
       "name": "proposalKind",
       "docs": [
-        "Öneri türleri. Kasadan çıkan her şey ve kuralları değiştiren her şey bir öneridir."
+        "Proposal kinds. Anything that moves money out or changes the rules is a proposal."
       ],
       "type": {
         "kind": "enum",
@@ -986,8 +986,8 @@ export type SeffafApartman = {
     {
       "name": "voteRecord",
       "docs": [
-        "Bir dairenin bir öneriye verdiği oy.",
-        "PDA: [\"vote\", proposal, flat_no (u16 LE)] -> daire başına tek oy."
+        "A flat's vote on a proposal.",
+        "PDA: [\"vote\", proposal, flat_no (u16 LE)] -> one vote per flat."
       ],
       "type": {
         "kind": "struct",

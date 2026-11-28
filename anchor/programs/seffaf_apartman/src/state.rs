@@ -1,67 +1,67 @@
 use anchor_lang::prelude::*;
 
-/// Bir apartman ve onun ortak kasası.
+/// An apartment building and its shared vault.
 /// PDA: ["apartment", creator]
 #[account]
 #[derive(InitSpace)]
 pub struct Apartment {
-    /// Apartmanı kuran kişi (PDA tohumu, değişmez).
+    /// Whoever created the apartment (PDA seed, immutable).
     pub creator: Pubkey,
-    /// Şu anki yönetici. Yalnızca oylamayla değişir.
+    /// Current manager. Changes only by vote.
     pub manager: Pubkey,
-    /// Aidat token'ı (hackathon'da tTRY).
+    /// Dues token (tTRY in the hackathon demo).
     pub mint: Pubkey,
-    /// Ortak kasa token hesabı. Sahibi bu apartman PDA'sı.
+    /// Shared vault token account. Owned by this apartment PDA.
     pub vault: Pubkey,
     #[max_len(50)]
     pub name: String,
-    /// Toplam daire sayısı. Kurulumda sabitlenir, asla değişmez.
+    /// Total number of flats. Fixed at creation, never changes.
     pub total_flats: u16,
-    /// Kurulum sırasında kaydedilen daire sayısı.
+    /// Number of flats registered during setup.
     pub registered_flats: u16,
-    /// Aylık aidat tutarı (token'ın en küçük biriminde).
+    /// Monthly dues amount (in the token's smallest unit).
     pub monthly_dues: u64,
-    /// Bir önerinin oylamaya açık kalacağı süre (saniye).
+    /// How long a proposal stays open for voting (seconds).
     pub voting_period: i64,
-    /// true ise daire kaydı kapalıdır, değişiklikler yalnızca oylamayla yapılır.
+    /// If true, flat registration is closed and changes happen only by vote.
     pub setup_locked: bool,
-    /// Açılan öneri sayısı. Yeni önerinin numarası olarak kullanılır.
+    /// Number of proposals opened so far. Used as the next proposal's id.
     pub proposal_count: u64,
     pub bump: u8,
 }
 
 impl Apartment {
-    /// Bir önerinin geçmesi için gereken evet oyu: toplam dairenin yarısından fazlası.
-    /// Payda oy verenler değil, TOPLAM daire sayısıdır.
-    /// 4 daire -> 3, 5 daire -> 3, 10 daire -> 6.
+    /// Yes votes needed for a proposal to pass: more than half of all flats.
+    /// The denominator is the TOTAL number of flats, not the number of voters.
+    /// 4 flats -> 3, 5 flats -> 3, 10 flats -> 6.
     pub fn approval_threshold(&self) -> u16 {
         self.total_flats / 2 + 1
     }
 }
 
-/// Bir daire ve ona bağlı cüzdan.
+/// A flat and the wallet linked to it.
 /// PDA: ["flat", apartment, flat_no (u16 LE)]
 #[account]
 #[derive(InitSpace)]
 pub struct Flat {
     pub apartment: Pubkey,
-    /// Daire numarası (1..=total_flats).
+    /// Flat number (1..=total_flats).
     pub flat_no: u16,
-    /// Bu daire adına oy veren cüzdan.
+    /// Wallet that votes on behalf of this flat.
     pub owner: Pubkey,
-    /// Bu daire adına kasaya yatırılan toplam aidat.
+    /// Total dues paid into the vault for this flat.
     pub total_paid: u64,
     pub bump: u8,
 }
 
-/// Öneri türleri. Kasadan çıkan her şey ve kuralları değiştiren her şey bir öneridir.
+/// Proposal kinds. Anything that moves money out or changes the rules is a proposal.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq, InitSpace, Debug)]
 pub enum ProposalKind {
-    /// Fişe dayalı harcama. Yalnızca yönetici açar.
+    /// Receipt-backed payment. Only the manager can open one.
     Payment { recipient: Pubkey, amount: u64 },
-    /// Bir dairenin cüzdanını değiştirir (telefon kaybı, daire satışı).
+    /// Changes a flat's wallet (lost phone, flat sold).
     ChangeWallet { flat_no: u16, new_owner: Pubkey },
-    /// Yöneticiyi değiştirir.
+    /// Changes the manager.
     ChangeManager { new_manager: Pubkey },
 }
 
@@ -72,7 +72,7 @@ pub enum ProposalStatus {
     Cancelled,
 }
 
-/// Bir öneri.
+/// A proposal.
 /// PDA: ["proposal", apartment, id (u64 LE)]
 #[account]
 #[derive(InitSpace)]
@@ -81,7 +81,7 @@ pub struct Proposal {
     pub id: u64,
     pub proposer: Pubkey,
     pub kind: ProposalKind,
-    /// Fiş görselinin SHA-256 hash'i. Fiş sonradan değiştirilirse eşleşmez.
+    /// SHA-256 of the receipt image. A swapped receipt will not match.
     pub receipt_hash: [u8; 32],
     #[max_len(200)]
     pub description: String,
@@ -94,8 +94,8 @@ pub struct Proposal {
     pub bump: u8,
 }
 
-/// Bir dairenin bir öneriye verdiği oy.
-/// PDA: ["vote", proposal, flat_no (u16 LE)] -> daire başına tek oy.
+/// A flat's vote on a proposal.
+/// PDA: ["vote", proposal, flat_no (u16 LE)] -> one vote per flat.
 #[account]
 #[derive(InitSpace)]
 pub struct VoteRecord {

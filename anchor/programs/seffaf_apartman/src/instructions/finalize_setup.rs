@@ -2,9 +2,9 @@ use anchor_lang::prelude::*;
 
 use crate::{error::ErrorCode, state::Apartment};
 
-/// Kurulumu kilitler. Tüm daireler kaydedilmiş olmalıdır.
-/// Bundan sonra daire kaydı tamamen kapanır.
-/// Cüzdan ve yönetici değişiklikleri yalnızca oylamayla yapılabilir.
+/// Locks setup. All flats must be registered.
+/// After this, flat registration is closed for good.
+/// Wallet and manager changes can then only happen by vote.
 #[derive(Accounts)]
 pub struct FinalizeSetup<'info> {
     pub manager: Signer<'info>,

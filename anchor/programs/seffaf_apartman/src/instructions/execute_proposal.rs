@@ -7,14 +7,14 @@ use crate::{
     state::{Apartment, Flat, Proposal, ProposalKind, ProposalStatus},
 };
 
-/// Evet oyları toplam daire sayısının yarısını geçmişse öneriyi uygular.
-/// Herkes çağırabilir: yeterli onay varsa sonuç kesindir.
-/// Uygulanan öneri kilitlenir, ikinci kez uygulanamaz.
+/// Executes the proposal if yes votes exceed half of the total number of flats.
+/// Anyone can call it: with enough approvals the outcome is final.
+/// An executed proposal is locked and cannot be executed twice.
 ///
-/// Öneri türüne göre gereken hesaplar:
+/// Accounts required per proposal kind:
 /// - Payment: vault, mint, recipient_token, token_program
 /// - ChangeWallet: target_flat
-/// - ChangeManager: ek hesap gerekmez
+/// - ChangeManager: no extra accounts
 #[derive(Accounts)]
 pub struct ExecuteProposal<'info> {
     pub executor: Signer<'info>,
@@ -55,7 +55,7 @@ pub fn handle_execute_proposal(ctx: Context<ExecuteProposal>) -> Result<()> {
         );
     }
 
-    // Önce kilitle, sonra uygula: aynı öneri ikinci kez uygulanamaz.
+    // Lock first, then apply: the same proposal can never be executed twice.
     let now = Clock::get()?.unix_timestamp;
     let kind = ctx.accounts.proposal.kind.clone();
     {
@@ -91,7 +91,7 @@ pub fn handle_execute_proposal(ctx: Context<ExecuteProposal>) -> Result<()> {
                 apartment.mint,
                 ErrorCode::AccountMismatch
             );
-            // Para yalnızca öneride yazan alıcıya gidebilir.
+            // Money can only go to the recipient written in the proposal.
             require_keys_eq!(
                 recipient_token.owner,
                 recipient,
@@ -99,7 +99,7 @@ pub fn handle_execute_proposal(ctx: Context<ExecuteProposal>) -> Result<()> {
             );
             require!(vault.amount >= amount, ErrorCode::InsufficientVaultBalance);
 
-            // Kasanın sahibi apartman PDA'sı: imzayı program atar, kişi değil.
+            // The vault is owned by the apartment PDA: the program signs, not a person.
             let creator = apartment.creator;
             let bump = [apartment.bump];
             let signer_seeds: &[&[&[u8]]] = &[&[APARTMENT_SEED, creator.as_ref(), &bump]];

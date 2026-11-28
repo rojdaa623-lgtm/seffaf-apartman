@@ -13,13 +13,14 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Şeffaf Apartman",
-  description: "Aidatlar ortak bir Solana kasasında. Dairelerin çoğunluğu onaylamadan para çıkamaz.",
+  title: "Şeffaf Apartman · Transparent apartment dues on Solana",
+  description:
+    "Apartment dues in a shared Solana vault that no single person can open. Money moves only when a majority of flats approves a receipt-backed proposal; AI reads the receipts.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="tr" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
+    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
       <body className="min-h-full">{children}</body>
     </html>
   );

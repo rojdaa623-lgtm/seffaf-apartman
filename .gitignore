@@ -1,4 +1,4 @@
-# Gizli ayarlar ve anahtarlar: ASLA GitHub'a gitmez
+# Secrets and keys: NEVER committed
 .env
 .env.*
 !.env.example
@@ -6,7 +6,7 @@
 id.json
 *-keypair.json
 
-# Otomatik oluşan klasörler
+# Generated folders
 node_modules/
 target/
 .next/
@@ -15,10 +15,17 @@ test-ledger/
 dist/
 out/
 
-# Sistem dosyaları
+# OS files
 .DS_Store
 Thumbs.db
 desktop.ini
 
-# Kisisel yapilacaklar listesi
+# Personal notes (not part of the project)
 DEVAM.md
+TESLIM.md
+
+# Internal planning notes (Turkish, superseded by README)
+PLAN.md
+Seffaf_Apartman_Plan.pdf
+
+SUNUM-REHBERI.md

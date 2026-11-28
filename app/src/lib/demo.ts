@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * Demo modu: yönetici, 5 daire sakini ve bir tedarikçi için yerel anahtar çiftleri.
- * Anahtarlar yalnızca bu tarayıcıda (localStorage) tutulur. Yalnızca test ağı içindir.
+ * Demo mode: local keypairs for the manager, 5 residents and a few suppliers.
+ * Keys live only in this browser (localStorage). For test networks only.
  */
 
 import {
@@ -26,14 +26,21 @@ const STORAGE_KEY = "seffaf-apartman-demo-v1";
 
 export const FLAT_COUNT = 5;
 export const MONTHLY_DUES = 1000 * KURUS;
-/** Demo için oylama süresi: 3 gün. */
+/** Voting period used by the demo: 3 days. */
 export const VOTING_PERIOD = 3 * 24 * 60 * 60;
 
 export type Supplier = { name: string; keypair: Keypair; tokenAccount: PublicKey };
 
+/** Receipt category the AI returns -> which demo supplier it most likely belongs to. */
+export const SUPPLIER_CATEGORIES: Record<string, string[]> = {
+  "Elevator Maintenance Ltd.": ["elevator"],
+  "Cleaning Services": ["cleaning", "garden"],
+  "Electrical Works": ["electricity"],
+};
+
 export type Demo = {
   manager: Keypair;
-  residents: Keypair[]; // residents[i] -> daire i+1
+  residents: Keypair[]; // residents[i] -> flat i+1
   suppliers: Supplier[];
   mint: PublicKey;
   apartment: PublicKey;
@@ -47,7 +54,7 @@ type Stored = {
   mint: string;
 };
 
-const SUPPLIER_NAMES = ["Asansör Bakım Ltd.", "Temizlik Hizmetleri", "Elektrik Tesisat"];
+const SUPPLIER_NAMES = Object.keys(SUPPLIER_CATEGORIES);
 
 export function loadDemo(): Demo | null {
   try {
@@ -87,7 +94,7 @@ function saveDemo(d: Demo) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
   } catch {
-    /* depolama kapalıysa demo yalnızca bu oturumda yaşar */
+    /* storage disabled: the demo only lives for this session */
   }
 }
 
@@ -95,25 +102,25 @@ export function clearDemo() {
   try {
     localStorage.removeItem(STORAGE_KEY);
   } catch {
-    /* yok say */
+    /* ignore */
   }
 }
 
 /**
- * Demo apartmanını baştan sona kurar:
- * cüzdanlar -> test SOL -> tTRY token -> apartman + kasa -> 5 daire -> kilit -> aidatlar.
+ * Sets up the demo building end to end:
+ * wallets -> test SOL -> tTRY token -> apartment + vault -> 5 flats -> lock -> dues.
  */
 export async function setupDemo(log: (msg: string, sig?: string) => void): Promise<Demo> {
   const manager = Keypair.generate();
   const residents = Array.from({ length: FLAT_COUNT }, () => Keypair.generate());
   const supplierKps = SUPPLIER_NAMES.map(() => Keypair.generate());
 
-  log("Cüzdanlara test SOL'u gönderiliyor…");
+  log("Sending test SOL to the demo wallets…");
   if (IS_LOCAL) {
     await airdrop(manager.publicKey, 20);
     for (const r of residents) await airdrop(r.publicKey, 2);
   } else {
-    // Devnet: airdrop sınırlı olduğu için SOL'u sunucudaki sponsor cüzdan gönderir.
+    // Devnet: airdrops are rate-limited, so a server-side sponsor wallet sends the SOL.
     const res = await fetch("/api/fund", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -123,21 +130,21 @@ export async function setupDemo(log: (msg: string, sig?: string) => void): Promi
       }),
     });
     const data = await res.json();
-    if (data.configured === false) throw new Error("Sponsor cüzdan ayarlanmamış (SPONSOR_SECRET_KEY).");
+    if (data.configured === false) throw new Error("Sponsor wallet is not configured (SPONSOR_SECRET_KEY).");
     if (data.error) throw new Error(data.error);
-    log("Test SOL'u gönderildi.", data.signature);
+    log("Test SOL sent.", data.signature);
   }
 
-  log("tTRY token'ı oluşturuluyor (2 ondalık)…");
+  log("Creating the tTRY test token (2 decimals)…");
   const mint = await createMint(connection, manager, manager.publicKey, null, DECIMALS);
 
   const apartment = pda.apartment(manager.publicKey);
   const vault = pda.vault(apartment);
   const mp = programFor(manager);
 
-  log("Apartman ve ortak kasa kuruluyor…");
+  log("Creating the apartment and its shared vault…");
   let sig = await mp.methods
-    .initApartment("Çınar Apartmanı", FLAT_COUNT, new BN(MONTHLY_DUES), new BN(VOTING_PERIOD))
+    .initApartment("Cinar Apartments", FLAT_COUNT, new BN(MONTHLY_DUES), new BN(VOTING_PERIOD))
     .accountsPartial({
       creator: manager.publicKey,
       apartment,
@@ -146,7 +153,7 @@ export async function setupDemo(log: (msg: string, sig?: string) => void): Promi
       tokenProgram: TOKEN_PROGRAM_ID,
     })
     .rpc();
-  log("Apartman kuruldu. Kasanın sahibi program, kimsenin anahtarı yok.", sig);
+  log("Apartment created. The vault is owned by the program; nobody holds its key.", sig);
 
   for (let i = 0; i < FLAT_COUNT; i++) {
     const flatNo = i + 1;
@@ -158,16 +165,16 @@ export async function setupDemo(log: (msg: string, sig?: string) => void): Promi
         flat: pda.flat(apartment, flatNo),
       })
       .rpc();
-    log(`Daire ${flatNo} kaydedildi.`, sig);
+    log(`Flat ${flatNo} registered.`, sig);
   }
 
   sig = await mp.methods
     .finalizeSetup()
     .accountsPartial({ manager: manager.publicKey, apartment })
     .rpc();
-  log("Kurulum kilitlendi. Artık her değişiklik oylamayla.", sig);
+  log("Setup locked. From now on every change needs a vote.", sig);
 
-  log("Tedarikçi hesapları hazırlanıyor…");
+  log("Preparing supplier accounts…");
   const suppliers: Supplier[] = [];
   for (let i = 0; i < SUPPLIER_NAMES.length; i++) {
     const ata = await getOrCreateAssociatedTokenAccount(
@@ -182,7 +189,7 @@ export async function setupDemo(log: (msg: string, sig?: string) => void): Promi
   const demo: Demo = { manager, residents, suppliers, mint, apartment, vault };
   saveDemo(demo);
 
-  log("Sakinler aidatlarını ödüyor…");
+  log("Residents are paying their dues…");
   for (let i = 0; i < FLAT_COUNT; i++) {
     const r = residents[i];
     const ata = await getOrCreateAssociatedTokenAccount(connection, manager, mint, r.publicKey);
@@ -199,9 +206,9 @@ export async function setupDemo(log: (msg: string, sig?: string) => void): Promi
         tokenProgram: TOKEN_PROGRAM_ID,
       })
       .rpc();
-    log(`Daire ${i + 1} aidatını ödedi (1.000 tTRY).`, sig);
+    log(`Flat ${i + 1} paid its dues (1,000 tTRY).`, sig);
   }
 
-  log("Demo hazır!");
+  log("Demo ready!");
   return demo;
 }

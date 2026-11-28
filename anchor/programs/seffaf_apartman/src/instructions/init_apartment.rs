@@ -3,11 +3,11 @@ use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
 
 use crate::{constants::*, error::ErrorCode, state::Apartment};
 
-/// Apartmanı ve ortak kasayı oluşturur.
-/// Toplam daire sayısı burada sabitlenir ve sonradan değiştirilemez.
+/// Creates the apartment and its shared vault.
+/// The total number of flats is fixed here and can never be changed.
 #[derive(Accounts)]
 pub struct InitApartment<'info> {
-    /// Apartmanı kuran kişi. İlk yönetici olur.
+    /// Whoever creates the apartment. Becomes the first manager.
     #[account(mut)]
     pub creator: Signer<'info>,
 
@@ -20,10 +20,10 @@ pub struct InitApartment<'info> {
     )]
     pub apartment: Account<'info, Apartment>,
 
-    /// Aidat için kullanılan token (hackathon'da tTRY).
+    /// Token used for dues (tTRY in the hackathon demo).
     pub mint: InterfaceAccount<'info, Mint>,
 
-    /// Ortak kasa. Sahibi apartman PDA'sı: hiçbir kişinin anahtarı yok.
+    /// Shared vault. Owned by the apartment PDA: no person holds its key.
     #[account(
         init,
         payer = creator,

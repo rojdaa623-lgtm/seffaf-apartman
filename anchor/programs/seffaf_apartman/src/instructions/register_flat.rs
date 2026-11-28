@@ -6,10 +6,10 @@ use crate::{
     state::{Apartment, Flat},
 };
 
-/// Bir daireyi bir cüzdana bağlar.
-/// Yalnızca kurulum aşamasında, her daire numarası için bir kez yapılabilir.
-/// Daire numarası 1..=toplam daire sayısı aralığında olmalıdır.
-/// Bu kurallar "sahte daire" saldırısını engeller.
+/// Links a flat to a wallet.
+/// Only during setup, and only once per flat number.
+/// The flat number must be within 1..=total flats.
+/// These rules prevent the "fake flat" attack.
 #[derive(Accounts)]
 #[instruction(flat_no: u16)]
 pub struct RegisterFlat<'info> {
@@ -19,7 +19,7 @@ pub struct RegisterFlat<'info> {
     #[account(mut, has_one = manager @ ErrorCode::NotManager)]
     pub apartment: Account<'info, Apartment>,
 
-    /// Daire başına tek PDA: aynı daire iki kez kaydedilemez.
+    /// One PDA per flat: the same flat cannot be registered twice.
     #[account(
         init,
         payer = manager,

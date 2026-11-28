@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createTransferInstruction } from "@solana/spl-token";
 
@@ -24,7 +25,9 @@ import {
   short,
   tokenBalance,
 } from "@/lib/solana";
-import { Demo, FLAT_COUNT, clearDemo, loadDemo, setupDemo } from "@/lib/demo";
+import { Demo, FLAT_COUNT, SUPPLIER_CATEGORIES, clearDemo, loadDemo, setupDemo } from "@/lib/demo";
+import Logo from "./Logo";
+import { makeSampleReceipt } from "@/lib/sampleReceipt";
 import {
   CATEGORY_LABELS,
   ReceiptInfo,
@@ -33,16 +36,17 @@ import {
   downscale,
   fetchReceipts,
   loadReceipts,
+  normalizeInfo,
   saveReceipt,
   sha256,
   toHex,
 } from "@/lib/receipt";
 
 // ---------------------------------------------------------------------------
-// Tipler
+// Types
 // ---------------------------------------------------------------------------
 
-type Role = "manager" | "observer" | number; // number = daire no
+type Role = "manager" | "observer" | number; // number = flat no
 
 type LogEntry = { time: string; msg: string; sig?: string; kind: "ok" | "err" | "info" };
 
@@ -64,7 +68,7 @@ type ProposalView = {
   no: number;
   deadline: number;
   status: "active" | "executed" | "cancelled";
-  myVote: boolean | null; // null = oy vermedi
+  myVote: boolean | null; // null = has not voted
 };
 
 type ChainState = {
@@ -75,16 +79,16 @@ type ChainState = {
   vault: number;
   flats: FlatView[];
   proposals: ProposalView[];
-  /** Zincirin okunduğu an (saniye). Süre kontrolleri bununla yapılır. */
+  /** When the chain was read (seconds). Deadline checks use this. */
   fetchedAt: number;
 };
 
 // ---------------------------------------------------------------------------
-// Ana bileşen
+// Main component
 // ---------------------------------------------------------------------------
 
 export default function Dashboard() {
-  // Bileşen yalnızca tarayıcıda çalıştığı için (ssr: false) localStorage ilk değerde okunabilir.
+  // The component only runs in the browser (ssr: false), so localStorage can be read up front.
   const [demo, setDemo] = useState<Demo | null>(() => loadDemo());
   const [role, setRole] = useState<Role>("manager");
   const [state, setState] = useState<ChainState | null>(null);
@@ -92,11 +96,11 @@ export default function Dashboard() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [receipts, setReceipts] = useState<Record<string, StoredReceipt>>(() => loadReceipts());
-  // Sunucuda (Neon) daha önce aranmış fiş hash'leri: her yenilemede tekrar sorulmaz.
+  // Receipt hashes already looked up on the server (Neon): not asked again on every refresh.
   const askedReceipts = useRef<Set<string>>(new Set());
 
   const log = useCallback((msg: string, kind: LogEntry["kind"] = "info", sig?: string) => {
-    const time = new Date().toLocaleTimeString("tr-TR");
+    const time = new Date().toLocaleTimeString("en-GB");
     setLogs((l) => [{ time, msg, sig, kind }, ...l].slice(0, 80));
   }, []);
 
@@ -107,7 +111,7 @@ export default function Dashboard() {
     return demo.residents[role - 1];
   }, [demo, role]);
 
-  // Zincirden güncel durumu oku
+  // Read the current state from the chain
   const refresh = useCallback(async () => {
     if (!demo) return;
     try {
@@ -182,7 +186,7 @@ export default function Dashboard() {
       });
       setNetError(null);
 
-      // Bu tarayıcıda olmayan fiş önizlemelerini sunucudan getir.
+      // Fetch receipt previews this browser doesn't have from the server.
       const toAsk = proposals
         .map((pp) => pp.receiptHash)
         .filter((h) => !askedReceipts.current.has(h));
@@ -193,15 +197,15 @@ export default function Dashboard() {
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
       if (msg.includes("Account does not exist") || msg.includes("could not find account")) {
-        // Ağ sıfırlanmış: eski demo artık zincirde yok
-        setNetError("Bu demo apartmanı ağda bulunamadı (yerel ağ sıfırlanmış olabilir). Demoyu yeniden kurun.");
+        // Network was reset: the old demo no longer exists on-chain
+        setNetError("This demo building was not found on the network (a local validator may have been reset). Reset the demo and set it up again.");
       } else {
-        setNetError(`Solana ağına bağlanılamadı (${RPC_URL}).`);
+        setNetError(`Could not reach the Solana network (${RPC_URL}). Retrying…`);
       }
     }
   }, [demo, role]);
 
-  // Zinciri düzenli aralıklarla oku (ilk okuma hemen).
+  // Poll the chain regularly (first read immediately).
   useEffect(() => {
     if (!demo) return;
     const first = setTimeout(refresh, 0);
@@ -212,7 +216,7 @@ export default function Dashboard() {
     };
   }, [demo, refresh]);
 
-  // İşlem çalıştırıcı: meşgul durumu + log + hata açıklaması
+  // Action runner: busy state + log + readable error
   const run = useCallback(
     async (label: string, fn: () => Promise<string | void>, okMsg: string) => {
       setBusy(label);
@@ -232,24 +236,24 @@ export default function Dashboard() {
   );
 
   // -------------------------------------------------------------------------
-  // Eylemler
+  // Actions
   // -------------------------------------------------------------------------
 
   async function handleSetup() {
-    setBusy("Demo kuruluyor");
+    setBusy("Setting up demo");
     try {
       const d = await setupDemo((msg, sig) => log(msg, sig ? "ok" : "info", sig));
       setDemo(d);
       setRole("manager");
     } catch (e) {
-      log(`Kurulum hatası: ${explainError(e)}`, "err");
+      log(`Setup failed: ${explainError(e)}`, "err");
     } finally {
       setBusy(null);
     }
   }
 
   function handleReset() {
-    if (!confirm("Demo sıfırlansın mı? Bu tarayıcıdaki demo cüzdanları silinir.")) return;
+    if (!confirm("Reset the demo? The demo wallets stored in this browser will be deleted.")) return;
     clearDemo();
     clearReceipts();
     setDemo(null);
@@ -262,7 +266,7 @@ export default function Dashboard() {
     if (!demo || typeof role !== "number") return;
     const kp = demo.residents[role - 1];
     await run(
-      "Oy",
+      "Vote",
       () =>
         programFor(kp)
           .methods.castVote(approve)
@@ -274,7 +278,7 @@ export default function Dashboard() {
             voteRecord: pda.vote(p.address, role),
           })
           .rpc(),
-      `Daire ${role} öneri #${p.id} için ${approve ? "ONAY" : "RET"} verdi.`,
+      `Flat ${role} voted ${approve ? "YES" : "NO"} on proposal #${p.id}.`,
     );
   }
 
@@ -282,7 +286,7 @@ export default function Dashboard() {
     if (!demo || !roleKeypair || !state) return;
     const kp = roleKeypair;
     await run(
-      "Uygulama",
+      "Execute",
       async () => {
         const prog = programFor(kp);
         if (p.kind.type === "payment") {
@@ -316,8 +320,8 @@ export default function Dashboard() {
           .rpc();
       },
       p.kind.type === "payment"
-        ? `Öneri #${p.id} uygulandı: ${formatTry(p.kind.amount)} kasadan ödendi.`
-        : `Öneri #${p.id} uygulandı.`,
+        ? `Proposal #${p.id} executed: ${formatTry(p.kind.amount)} paid out of the vault.`
+        : `Proposal #${p.id} executed.`,
     );
   }
 
@@ -325,13 +329,13 @@ export default function Dashboard() {
     if (!demo || !roleKeypair) return;
     const kp = roleKeypair;
     await run(
-      "Geri çekme",
+      "Withdraw",
       () =>
         programFor(kp)
           .methods.cancelProposal()
           .accountsPartial({ caller: kp.publicKey, apartment: demo.apartment, proposal: p.address })
           .rpc(),
-      `Öneri #${p.id} kapatıldı.`,
+      `Proposal #${p.id} closed.`,
     );
   }
 
@@ -348,7 +352,7 @@ export default function Dashboard() {
     const apt = await prog.account.apartment.fetch(demo.apartment);
     const id = Number(apt.proposalCount.toString());
     const ok = await run(
-      "Öneri",
+      "Proposal",
       () =>
         prog.methods
           .createProposal(
@@ -364,7 +368,7 @@ export default function Dashboard() {
             proposerFlat: null,
           })
           .rpc(),
-      `Harcama önerisi #${id} açıldı: ${formatTry(args.amountKurus)}.`,
+      `Payment proposal #${id} opened: ${formatTry(args.amountKurus)}. Now switch to the flats and vote.`,
     );
     if (ok) {
       saveReceipt(toHex(args.hash), args.stored);
@@ -373,20 +377,20 @@ export default function Dashboard() {
     return ok;
   }
 
-  // --- Saldırı denemeleri (demo için) ---
+  // --- Attack attempts (for the demo) ---
 
   async function attackWithdraw() {
     if (!demo || !state) return;
     const m = demo.manager;
-    setBusy("Saldırı");
-    log("Yönetici kasadan doğrudan kendi hesabına para çekmeyi deniyor…", "info");
+    setBusy("Attack");
+    log("The manager tries to transfer the vault straight into their own account…", "info");
     try {
       const ata = await getOrCreateAssociatedTokenAccount(connection, m, demo.mint, m.publicKey);
       const ix = createTransferInstruction(demo.vault, ata.address, m.publicKey, state.vault);
       await sendAndConfirmTransaction(connection, new Transaction().add(ix), [m]);
-      log("BEKLENMEYEN: transfer başarılı oldu!", "err");
+      log("UNEXPECTED: the transfer succeeded!", "err");
     } catch (e) {
-      log(`Reddedildi ✓ Kasanın sahibi program; yöneticinin imzası geçersiz. (${explainError(e)})`, "ok");
+      log(`Rejected ✓ The vault is owned by the program, so the manager's signature is worthless. (${explainError(e)})`, "ok");
     } finally {
       setBusy(null);
       refresh();
@@ -396,8 +400,8 @@ export default function Dashboard() {
   async function attackFakeFlat() {
     if (!demo) return;
     const m = demo.manager;
-    setBusy("Saldırı");
-    log("Yönetici sahte bir 6. daire eklemeyi deniyor…", "info");
+    setBusy("Attack");
+    log("The manager tries to add a fake 6th flat to gain an extra vote…", "info");
     try {
       await programFor(m)
         .methods.registerFlat(FLAT_COUNT + 1, Keypair.generate().publicKey)
@@ -407,21 +411,21 @@ export default function Dashboard() {
           flat: pda.flat(demo.apartment, FLAT_COUNT + 1),
         })
         .rpc();
-      log("BEKLENMEYEN: sahte daire eklendi!", "err");
+      log("UNEXPECTED: the fake flat was added!", "err");
     } catch (e) {
-      log(`Reddedildi ✓ ${explainError(e)}`, "ok");
+      log(`Rejected ✓ ${explainError(e)}`, "ok");
     } finally {
       setBusy(null);
     }
   }
 
   // -------------------------------------------------------------------------
-  // Görünüm
+  // View
   // -------------------------------------------------------------------------
 
   const supplierName = (pk: PublicKey) => {
     if (!demo) return short(pk);
-    if (pk.equals(demo.manager.publicKey)) return "Yönetici (kendisi)";
+    if (pk.equals(demo.manager.publicKey)) return "Manager (themselves)";
     const s = demo.suppliers.find((x) => x.keypair.publicKey.equals(pk));
     return s ? s.name : short(pk);
   };
@@ -437,7 +441,7 @@ export default function Dashboard() {
       />
 
       <main className="mx-auto grid max-w-7xl gap-6 px-4 py-6 lg:grid-cols-[1fr_340px]">
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
           {!demo && <SetupCard onSetup={handleSetup} busy={busy} />}
 
           {demo && netError && (
@@ -446,8 +450,16 @@ export default function Dashboard() {
             </div>
           )}
 
+          {demo && !state && !netError && (
+            <p className="rounded-xl border border-slate-200 bg-white p-6 text-slate-500">
+              Reading the building from Solana…
+            </p>
+          )}
+
           {demo && state && (
             <>
+              <GuideCard state={state} role={role} setRole={setRole} />
+
               <Overview state={state} demo={demo} />
 
               {role === "manager" && (
@@ -474,8 +486,16 @@ export default function Dashboard() {
 
               <FlatsTable state={state} role={role} />
 
-              {role === "manager" && (
+              {role === "manager" ? (
                 <AttackCard busy={busy} onWithdraw={attackWithdraw} onFakeFlat={attackFakeFlat} />
+              ) : (
+                <p className="text-sm text-slate-500">
+                  Want to see the contract stop a dishonest manager? Switch to{" "}
+                  <button className="font-medium text-emerald-700 underline" onClick={() => setRole("manager")}>
+                    Manager
+                  </button>{" "}
+                  and use the attack buttons at the bottom.
+                </p>
               )}
             </>
           )}
@@ -488,7 +508,7 @@ export default function Dashboard() {
 }
 
 // ---------------------------------------------------------------------------
-// Parçalar
+// Parts
 // ---------------------------------------------------------------------------
 
 function Header(props: {
@@ -499,40 +519,43 @@ function Header(props: {
   onReset: () => void;
 }) {
   const { demo, role, setRole, roleKeypair, onReset } = props;
-  const roles: { key: Role; label: string }[] = [
-    { key: "manager", label: "Yönetici" },
-    ...Array.from({ length: FLAT_COUNT }, (_, i) => ({ key: (i + 1) as Role, label: `Daire ${i + 1}` })),
-    { key: "observer", label: "Denetçi" },
+  const roles: { key: Role; label: string; title: string }[] = [
+    { key: "manager", label: "Manager", title: "Proposes payments; cannot spend alone" },
+    ...Array.from({ length: FLAT_COUNT }, (_, i) => ({
+      key: (i + 1) as Role,
+      label: `Flat ${i + 1}`,
+      title: `Resident of flat ${i + 1}: one vote`,
+    })),
+    { key: "observer", label: "Auditor", title: "Read-only view, anyone can do this" },
   ];
   return (
     <header className="border-b border-slate-200 bg-white">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-4">
-        <div className="flex items-center gap-3">
-          <div className="grid h-10 w-10 place-items-center rounded-xl bg-emerald-700 text-lg font-bold text-white">
-            ŞA
-          </div>
+        <Link href="/" className="flex items-center gap-3" title="Back to the overview">
+          <Logo />
           <div>
             <h1 className="text-lg font-bold leading-tight">Şeffaf Apartman</h1>
-            <p className="text-xs text-slate-500">
-              Aidat nereye gitti? Zincirde, herkesin gözü önünde.
-            </p>
+            <p className="text-xs text-slate-500">Transparent apartment dues on Solana</p>
           </div>
           <span
             className={`ml-2 rounded-full px-2 py-0.5 text-xs font-medium ${
               IS_LOCAL ? "bg-violet-100 text-violet-800" : "bg-sky-100 text-sky-800"
             }`}
           >
-            {IS_LOCAL ? "Yerel Solana ağı" : "Solana Devnet"}
+            {IS_LOCAL ? "Local Solana validator" : "Solana Devnet"}
           </span>
-        </div>
+        </Link>
 
         {demo && (
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-slate-500">Kim olarak bakıyorsun:</span>
-            <div className="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
+            <span className="text-xs text-slate-500">Acting as:</span>
+            <div className="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1" role="tablist">
               {roles.map((r) => (
                 <button
                   key={String(r.key)}
+                  role="tab"
+                  aria-selected={role === r.key}
+                  title={r.title}
                   onClick={() => setRole(r.key)}
                   className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
                     role === r.key ? "bg-white text-emerald-800 shadow" : "text-slate-600 hover:text-slate-900"
@@ -547,13 +570,14 @@ function Header(props: {
                 href={explorerAddress(roleKeypair.publicKey.toBase58())}
                 target="_blank"
                 rel="noreferrer"
+                title="This role's wallet on Solana Explorer"
                 className="font-mono text-xs text-slate-500 underline decoration-dotted"
               >
                 {short(roleKeypair.publicKey)}
               </a>
             )}
             <button onClick={onReset} className="ml-2 text-xs text-slate-400 hover:text-red-600">
-              Demoyu sıfırla
+              Reset demo
             </button>
           </div>
         )}
@@ -563,29 +587,122 @@ function Header(props: {
 }
 
 function SetupCard({ onSetup, busy }: { onSetup: () => void; busy: string | null }) {
+  const steps = [
+    ["Wallets", "A manager and 5 residents get fresh devnet wallets, funded with test SOL."],
+    ["Test lira", "A tTRY token is created (stands in for Turkish lira; 1 tTRY = ₺1)."],
+    ["Shared vault", "The apartment and its vault are created. The vault's owner is the program, not a person."],
+    ["Flats + lock", "5 flats are registered and setup is locked, so no fake flats can be added later."],
+    ["Dues", "Each flat pays 1,000 tTRY into the vault."],
+  ];
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-      <h2 className="text-2xl font-bold">Demo apartmanını kur</h2>
+      <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Live demo · Solana devnet</p>
+      <h2 className="mt-1 text-2xl font-bold">Set up a demo building</h2>
       <p className="mt-2 max-w-2xl text-slate-600">
-        5 daireli bir apartman kurulacak: yönetici ve 5 sakin için test cüzdanları oluşturulur,
-        ortak kasa açılır, daireler kaydedilip kurulum kilitlenir ve her daire 1.000 tTRY aidat
-        öder. Hepsi gerçek Solana işlemleriyle yapılır.
+        One click creates a 5-flat building with real Solana transactions. No wallet, sign-up or
+        crypto needed: demo keys stay in your browser and only hold worthless test tokens.
       </p>
-      <ol className="mt-4 grid gap-2 text-sm text-slate-600 sm:grid-cols-2">
-        <li>1. Cüzdanlar ve test SOL’u</li>
-        <li>2. tTRY token’ı (Türk lirasını temsil eden test token’ı)</li>
-        <li>3. Apartman + sahibi program olan ortak kasa</li>
-        <li>4. 5 daire kaydı ve kurulum kilidi</li>
-        <li>5. Aidat ödemeleri</li>
+      <ol className="mt-5 grid gap-3 sm:grid-cols-2">
+        {steps.map(([t, d], i) => (
+          <li key={t} className="flex gap-3 rounded-xl bg-slate-50 p-3 text-sm">
+            <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-emerald-700 text-xs font-bold text-white">
+              {i + 1}
+            </span>
+            <span>
+              <b className="text-slate-900">{t}.</b> <span className="text-slate-600">{d}</span>
+            </span>
+          </li>
+        ))}
       </ol>
       <button
         onClick={onSetup}
         disabled={!!busy}
         className="mt-6 rounded-xl bg-emerald-700 px-5 py-3 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
       >
-        {busy ? "Kuruluyor… (yaklaşık 30 sn)" : "Demo apartmanını kur"}
+        {busy ? "Setting up… (about 30–60 s, watch the log →)" : "Set up demo building"}
       </button>
     </section>
+  );
+}
+
+/** Tells the visitor what to do next, based on what is on-chain right now. */
+function GuideCard({ state, role, setRole }: { state: ChainState; role: Role; setRole: (r: Role) => void }) {
+  const active = state.proposals.find((p) => p.status === "active" && p.kind.type === "payment");
+  const executed = state.proposals.some((p) => p.status === "executed");
+
+  let step = 1;
+  let title = "As the Manager, propose a payment with a receipt";
+  let body: React.ReactNode = (
+    <>
+      Click <b>Use a sample receipt</b> below (or upload your own photo), check the amount and open the
+      proposal. The receipt&apos;s fingerprint goes on-chain.
+    </>
+  );
+  let action: React.ReactNode =
+    role !== "manager" ? <GuideButton onClick={() => setRole("manager")}>Switch to Manager</GuideButton> : null;
+
+  if (active) {
+    const passed = active.yes >= state.threshold;
+    if (!passed) {
+      const need = state.threshold - active.yes;
+      step = 2;
+      title = `Vote as the residents: ${need} more approval${need === 1 ? "" : "s"} needed`;
+      body = (
+        <>
+          Money leaves the vault only when <b>{state.threshold} of {state.totalFlats}</b> flats approve. Switch to
+          a flat, review the receipt and press <b>Approve</b>, then switch to the next flat.
+        </>
+      );
+      const nextFlat = typeof role === "number" ? (role % FLAT_COUNT) + 1 : 1;
+      action = <GuideButton onClick={() => setRole(nextFlat)}>Switch to Flat {nextFlat}</GuideButton>;
+    } else {
+      step = 3;
+      title = "Majority reached: execute the payment";
+      body = (
+        <>
+          Anyone with a role can press <b>Pay now</b>. The program checks the votes again and sends the
+          money directly to the supplier, never to the manager.
+        </>
+      );
+      action = role === "observer" ? <GuideButton onClick={() => setRole("manager")}>Switch to Manager</GuideButton> : null;
+    }
+  } else if (executed) {
+    step = 4;
+    title = "Done. Now verify it yourself, or try to cheat";
+    body = (
+      <>
+        Open any transaction from the log in Solana Explorer, or as the Manager try the attack buttons at the
+        bottom: the contract rejects them.
+      </>
+    );
+    action = role !== "manager" ? <GuideButton onClick={() => setRole("manager")}>Try the attacks</GuideButton> : null;
+  }
+
+  return (
+    <section className="flex flex-wrap items-center gap-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
+      <div className="flex gap-1.5" aria-label={`Step ${step} of 4`}>
+        {[1, 2, 3, 4].map((i) => (
+          <span key={i} className={`h-2 w-6 rounded-full ${i <= step ? "bg-emerald-600" : "bg-emerald-200"}`} />
+        ))}
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Step {step} of 4</p>
+        <p className="font-semibold text-emerald-950">{title}</p>
+        <p className="text-sm text-emerald-900">{body}</p>
+      </div>
+      {action}
+    </section>
+  );
+}
+
+function GuideButton({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      onClick={onClick}
+      className="rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800"
+    >
+      {children} →
+    </button>
   );
 }
 
@@ -597,7 +714,7 @@ function Overview({ state, demo }: { state: ChainState; demo: Demo }) {
   return (
     <section className="grid gap-4 md:grid-cols-3">
       <div className="rounded-2xl bg-emerald-800 p-6 text-white shadow-sm md:col-span-1">
-        <p className="text-sm text-emerald-100">Ortak kasa · {state.name}</p>
+        <p className="text-sm text-emerald-100">Shared vault · {state.name}</p>
         <p className="mt-2 text-3xl font-bold tabular-nums">{formatTry(state.vault)}</p>
         <a
           href={explorerAddress(demo.vault.toBase58())}
@@ -605,18 +722,18 @@ function Overview({ state, demo }: { state: ChainState; demo: Demo }) {
           rel="noreferrer"
           className="mt-3 inline-block text-xs text-emerald-100 underline decoration-dotted"
         >
-          Kasayı Explorer’da kendin doğrula →
+          Verify the vault on Solana Explorer →
         </a>
       </div>
-      <Stat label="Toplanan aidat" value={formatTry(paid)} />
-      <Stat label="Onaylanıp harcanan" value={formatTry(spent)} />
+      <Stat label="Dues collected" value={formatTry(paid)} />
+      <Stat label="Approved and spent" value={formatTry(spent)} />
       <div className="rounded-2xl border border-slate-200 bg-white p-4 text-sm text-slate-600 md:col-span-3">
-        <b className="text-slate-900">Kural:</b> Kasadan para çıkması için{" "}
+        <b className="text-slate-900">The rule:</b> money leaves the vault only with approval from{" "}
         <b className="text-slate-900">
-          {state.totalFlats} daireden en az {state.threshold}
-        </b>{" "}
-        onay gerekir. Kasanın sahibi bir program: <b className="text-slate-900">yönetici dahil hiç
-        kimse</b> tek başına para çekemez.
+          at least {state.threshold} of {state.totalFlats} flats
+        </b>
+        . The vault is owned by a program, so <b className="text-slate-900">nobody, not even the manager</b>,
+        can withdraw on their own.
       </div>
     </section>
   );
@@ -631,7 +748,7 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
-// --- Yeni harcama önerisi ---
+// --- New payment proposal ---
 
 function NewPaymentCard(props: {
   demo: Demo;
@@ -677,12 +794,22 @@ function NewPaymentCard(props: {
     setPreview(await downscale(f, 600, 0.7));
   }
 
-  async function readWithAi() {
-    if (!file) return;
+  async function useSample() {
+    const s = await makeSampleReceipt();
+    await onFile(s.file);
+    // Pre-fill from what is printed, so the flow also works without AI; AI reading overwrites it.
+    setAmount(String(s.totalTry));
+    setDescription(s.description);
+    setRecipient(demo.suppliers[0].keypair.publicKey.toBase58());
+    readWithAi(s.file);
+  }
+
+  async function readWithAi(f: File | null = file) {
+    if (!f) return;
     setReading(true);
-    setAiMsg("Yapay zekâ fişi okuyor…");
+    setAiMsg("AI is reading the receipt…");
     try {
-      const big = await downscale(file, 1600);
+      const big = await downscale(f, 1600);
       const res = await fetch("/api/receipt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -690,24 +817,20 @@ function NewPaymentCard(props: {
       });
       const data = await res.json();
       if (data.configured === false) {
-        setAiMsg("AI anahtarı henüz tanımlı değil (.env). Bilgileri elle girebilirsiniz.");
+        setAiMsg("AI receipt reading is switched off on this public demo. Fill in or check the fields by hand.");
       } else if (data.error) {
-        setAiMsg(`${data.error} Bilgileri elle girebilirsiniz.`);
+        setAiMsg(`${data.error} You can fill in the fields by hand.`);
       } else {
-        const r = data.receipt as ReceiptInfo;
+        const r = normalizeInfo(data.receipt)!;
         setAi(r);
         setAiMsg("");
-        if (r.toplam_tutar) setAmount(String(r.toplam_tutar));
-        setDescription(
-          (r.aciklama || `${r.firma} - ${CATEGORY_LABELS[r.kategori] ?? r.kategori}`).slice(0, 180),
-        );
-        const match = demo.suppliers.find((s) =>
-          r.firma.toLocaleLowerCase("tr").includes(s.name.split(" ")[0].toLocaleLowerCase("tr")),
-        );
+        if (r.total) setAmount(String(r.total));
+        setDescription((r.description || `${r.vendor} - ${CATEGORY_LABELS[r.category] ?? r.category}`).slice(0, 180));
+        const match = demo.suppliers.find((s) => SUPPLIER_CATEGORIES[s.name]?.includes(r.category));
         if (match) setRecipient(match.keypair.publicKey.toBase58());
       }
     } catch {
-      setAiMsg("Fiş okunamadı. Bilgileri elle girebilirsiniz.");
+      setAiMsg("Could not read the receipt. You can fill in the fields by hand.");
     } finally {
       setReading(false);
     }
@@ -734,19 +857,34 @@ function NewPaymentCard(props: {
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-      <h2 className="text-lg font-bold">Yeni harcama önerisi</h2>
-      <p className="text-sm text-slate-500">
-        Fişin fotoğrafını yükle. Fişin parmak izi (SHA-256) zincire yazılır, böylece sonradan değiştirilemez.
-      </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold">New payment proposal</h2>
+          <p className="text-sm text-slate-500">
+            Attach the receipt. Its fingerprint (SHA-256) is written on-chain, so it can&apos;t be swapped later.
+          </p>
+        </div>
+        <button
+          onClick={useSample}
+          disabled={reading}
+          className="rounded-lg border border-violet-300 bg-violet-50 px-3 py-2 text-sm font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
+        >
+          Use a sample receipt
+        </button>
+      </div>
 
       <div className="mt-4 grid gap-6 md:grid-cols-[200px_1fr]">
         <div>
           <label className="grid aspect-[3/4] cursor-pointer place-items-center overflow-hidden rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 text-center text-sm text-slate-500 hover:border-emerald-600">
             {preview ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={preview} alt="Fiş" className="h-full w-full object-cover" />
+              <img src={preview} alt="Receipt" className="h-full w-full object-cover" />
             ) : (
-              <span className="p-4">Fiş fotoğrafı seç</span>
+              <span className="p-4">
+                Click to choose a receipt photo
+                <br />
+                <span className="text-xs text-slate-400">JPG, PNG or WebP</span>
+              </span>
             )}
             <input
               type="file"
@@ -760,11 +898,11 @@ function NewPaymentCard(props: {
           )}
           {file && (
             <button
-              onClick={readWithAi}
+              onClick={() => readWithAi()}
               disabled={reading}
               className="mt-3 w-full rounded-lg bg-violet-700 px-3 py-2 text-sm font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
             >
-              {reading ? "Okunuyor…" : "Fişi yapay zekâ ile oku"}
+              {reading ? "Reading…" : "Read receipt with AI"}
             </button>
           )}
         </div>
@@ -773,10 +911,10 @@ function NewPaymentCard(props: {
           {aiMsg && <p className="rounded-lg bg-slate-100 p-3 text-sm text-slate-700">{aiMsg}</p>}
           {ai && <AiSummary info={ai} />}
           {duplicate && (
-            <Warn>Bu fiş daha önce bir öneride kullanılmış! Aynı fişle iki kez ödeme istenemez.</Warn>
+            <Warn>This receipt was already used in a proposal. The same receipt can&apos;t be paid twice.</Warn>
           )}
 
-          <Field label="Alıcı">
+          <Field label="Pay to">
             <select
               value={recipient}
               onChange={(e) => setRecipient(e.target.value)}
@@ -787,41 +925,41 @@ function NewPaymentCard(props: {
                   {s.name} ({short(s.keypair.publicKey)})
                 </option>
               ))}
-              <option value={demo.manager.publicKey.toBase58()}>Yönetici (kendisi)</option>
+              <option value={demo.manager.publicKey.toBase58()}>Manager (themselves)</option>
             </select>
           </Field>
           {toManager && (
-            <Warn>Alıcı yöneticinin kendi cüzdanı! Sakinler bu uyarıyı oylarken görecek.</Warn>
+            <Warn>The recipient is the manager&apos;s own wallet. Residents will see this warning when voting.</Warn>
           )}
 
-          <Field label="Tutar (tTRY)">
+          <Field label="Amount (tTRY)">
             <input
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              placeholder="örn. 1200"
+              placeholder="e.g. 1200"
               inputMode="decimal"
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
           </Field>
-          {tooMuch && <Warn>Kasada bu kadar para yok ({formatTry(vault)}).</Warn>}
+          {tooMuch && <Warn>The vault doesn&apos;t hold that much ({formatTry(vault)}).</Warn>}
 
-          <Field label={`Açıklama (${descBytes}/200 bayt)`}>
+          <Field label={`Description (${descBytes}/200 bytes)`}>
             <input
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="örn. Kasım ayı asansör bakımı"
+              placeholder="e.g. November elevator maintenance"
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
           </Field>
 
           <button
             onClick={submit}
-            disabled={!!busy || !hash || !amountKurus || tooMuch || descBytes > 200}
+            disabled={!!busy || !hash || !amountKurus || tooMuch || descBytes > 200 || duplicate}
             className="rounded-xl bg-emerald-700 px-5 py-2.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
           >
-            Öneriyi oylamaya aç
+            Open proposal for voting
           </button>
-          {!hash && <p className="text-xs text-slate-400">Fiş yüklemeden öneri açılamaz.</p>}
+          {!hash && <p className="text-xs text-slate-400">A receipt is required to open a payment proposal.</p>}
         </div>
       </div>
     </section>
@@ -831,31 +969,31 @@ function NewPaymentCard(props: {
 function AiSummary({ info }: { info: ReceiptInfo }) {
   return (
     <div className="rounded-xl border border-violet-200 bg-violet-50 p-3 text-sm">
-      <p className="font-semibold text-violet-900">Yapay zekânın okuduğu</p>
+      <p className="font-semibold text-violet-900">What the AI read</p>
       <dl className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 text-violet-900">
-        <dt className="text-violet-600">Firma</dt>
-        <dd>{info.firma || "-"}</dd>
-        <dt className="text-violet-600">Tarih</dt>
-        <dd>{info.tarih || "-"}</dd>
-        <dt className="text-violet-600">Toplam / KDV</dt>
+        <dt className="text-violet-600">Vendor</dt>
+        <dd>{info.vendor || "-"}</dd>
+        <dt className="text-violet-600">Date</dt>
+        <dd>{info.date || "-"}</dd>
+        <dt className="text-violet-600">Total / VAT</dt>
         <dd>
-          {info.toplam_tutar} TL / {info.kdv} TL
+          ₺{info.total} / ₺{info.vat}
         </dd>
-        <dt className="text-violet-600">Kategori</dt>
-        <dd>{CATEGORY_LABELS[info.kategori] ?? info.kategori}</dd>
-        <dt className="text-violet-600">e-Arşiv karekodu</dt>
-        <dd>{info.e_arsiv_karekod_var ? "Var" : "Görünmüyor"}</dd>
+        <dt className="text-violet-600">Category</dt>
+        <dd>{CATEGORY_LABELS[info.category] ?? info.category}</dd>
+        <dt className="text-violet-600">e-Invoice QR code</dt>
+        <dd>{info.e_invoice_qr ? "Present" : "Not visible"}</dd>
       </dl>
-      {info.kalemler.length > 0 && (
+      {info.items.length > 0 && (
         <ul className="mt-2 list-inside list-disc text-violet-900">
-          {info.kalemler.map((k, i) => (
+          {info.items.map((k, i) => (
             <li key={i}>
-              {k.ad}: {k.tutar} TL
+              {k.name}: ₺{k.amount}
             </li>
           ))}
         </ul>
       )}
-      {info.suphe_uyarilari.map((w, i) => (
+      {info.warnings.map((w, i) => (
         <p key={i} className="mt-2 rounded bg-amber-100 px-2 py-1 text-amber-900">
           ⚠ {w}
         </p>
@@ -881,7 +1019,7 @@ function Warn({ children }: { children: React.ReactNode }) {
   );
 }
 
-// --- Öneriler ---
+// --- Proposals ---
 
 function ProposalsList(props: {
   state: ChainState;
@@ -899,10 +1037,10 @@ function ProposalsList(props: {
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-      <h2 className="text-lg font-bold">Öneriler</h2>
+      <h2 className="text-lg font-bold">Proposals</h2>
       {state.proposals.length === 0 && (
         <p className="mt-2 text-sm text-slate-500">
-          Henüz öneri yok. Yönetici olarak bir fiş yükleyip harcama önerisi açabilirsin.
+          No proposals yet. As the Manager, attach a receipt and open a payment proposal.
         </p>
       )}
       <div className="mt-4 space-y-4">
@@ -919,7 +1057,7 @@ function ProposalsList(props: {
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={stored.thumb}
-                    alt="Fiş"
+                    alt="Receipt"
                     className="h-28 w-20 rounded-lg border border-slate-200 object-cover"
                   />
                 )}
@@ -934,27 +1072,23 @@ function ProposalsList(props: {
                         {formatTry(p.kind.amount)} → {supplierName(p.kind.recipient)}
                       </>
                     )}
-                    {p.kind.type === "changeWallet" && <>Daire {p.kind.flatNo} cüzdan değişikliği</>}
-                    {p.kind.type === "changeManager" && <>Yönetici değişikliği → {short(p.kind.newManager)}</>}
+                    {p.kind.type === "changeWallet" && <>Change wallet of flat {p.kind.flatNo}</>}
+                    {p.kind.type === "changeManager" && <>Change manager → {short(p.kind.newManager)}</>}
                   </h3>
                   <p className="text-sm text-slate-600">{p.description}</p>
-                  {toManager && <Warn>Bu ödemenin alıcısı yöneticinin kendisi.</Warn>}
-                  {stored?.info?.suphe_uyarilari?.map((w, i) => (
+                  {toManager && <Warn>The recipient of this payment is the manager themselves.</Warn>}
+                  {stored?.info?.warnings?.map((w, i) => (
                     <p key={i} className="mt-1 text-xs text-amber-800">
-                      ⚠ AI uyarısı: {w}
+                      ⚠ AI warning: {w}
                     </p>
                   ))}
-                  {p.kind.type === "payment" && (
-                    <p className="mt-1 truncate font-mono text-[10px] text-slate-400">
-                      Fiş hash: {p.receiptHash}
-                    </p>
-                  )}
+                  {p.kind.type === "payment" && <ReceiptCheck expected={p.receiptHash} />}
                 </div>
 
                 <div className="w-full sm:w-56">
                   <VoteBar yes={p.yes} no={p.no} total={state.totalFlats} threshold={state.threshold} />
                   <p className="mt-1 text-xs text-slate-500">
-                    {p.yes} evet · {p.no} hayır · gereken {state.threshold}
+                    {p.yes} yes · {p.no} no · {state.threshold} needed
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     {typeof role === "number" && p.status === "active" && !expired && p.myVote === null && (
@@ -964,21 +1098,24 @@ function ProposalsList(props: {
                           disabled={!!busy}
                           className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
                         >
-                          Onayla
+                          Approve
                         </button>
                         <button
                           onClick={() => onVote(p, false)}
                           disabled={!!busy}
                           className="rounded-lg bg-slate-200 px-3 py-1.5 text-sm font-semibold text-slate-800 hover:bg-slate-300 disabled:opacity-40"
                         >
-                          Reddet
+                          Reject
                         </button>
                       </>
                     )}
                     {typeof role === "number" && p.myVote !== null && (
                       <span className="text-sm text-slate-600">
-                        Oyun: <b>{p.myVote ? "Onay" : "Ret"}</b>
+                        Your vote: <b>{p.myVote ? "Yes" : "No"}</b>
                       </span>
+                    )}
+                    {role === "manager" && p.status === "active" && !passed && (
+                      <span className="text-xs text-slate-500">Managers don&apos;t vote. Switch to a flat.</span>
                     )}
                     {roleKeypair && p.status === "active" && passed && (
                       <button
@@ -986,7 +1123,7 @@ function ProposalsList(props: {
                         disabled={!!busy}
                         className="rounded-lg bg-violet-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-violet-800 disabled:opacity-40"
                       >
-                        {p.kind.type === "payment" ? "Ödemeyi yap" : "Uygula"}
+                        {p.kind.type === "payment" ? "Pay now" : "Execute"}
                       </button>
                     )}
                     {isMine && p.status === "active" && (
@@ -995,7 +1132,7 @@ function ProposalsList(props: {
                         disabled={!!busy}
                         className="text-xs text-slate-400 hover:text-red-600"
                       >
-                        Geri çek
+                        Withdraw
                       </button>
                     )}
                   </div>
@@ -1009,13 +1146,39 @@ function ProposalsList(props: {
   );
 }
 
+/** Lets anyone re-hash a receipt file and compare it with the hash stored on-chain. */
+function ReceiptCheck({ expected }: { expected: string }) {
+  const [result, setResult] = useState<"match" | "mismatch" | null>(null);
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
+      <span className="min-w-0 truncate font-mono">Receipt hash: {expected}</span>
+      <label className="cursor-pointer whitespace-nowrap text-xs text-emerald-700 underline decoration-dotted">
+        Check a receipt file
+        <input
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={async (e) => {
+            const f = e.target.files?.[0];
+            if (f) setResult(toHex(await sha256(f)) === expected ? "match" : "mismatch");
+          }}
+        />
+      </label>
+      {result === "match" && <span className="text-xs font-semibold text-emerald-700">✓ Matches the on-chain hash</span>}
+      {result === "mismatch" && (
+        <span className="text-xs font-semibold text-red-700">✗ Different file: not the receipt that was voted on</span>
+      )}
+    </div>
+  );
+}
+
 function StatusBadge({ status, passed, expired }: { status: ProposalView["status"]; passed: boolean; expired: boolean }) {
   const map = {
-    executed: ["Ödendi / uygulandı", "bg-emerald-100 text-emerald-800"],
-    cancelled: ["Kapatıldı", "bg-slate-200 text-slate-600"],
-    passed: ["Onaylandı, uygulanmayı bekliyor", "bg-violet-100 text-violet-800"],
-    expired: ["Süresi doldu", "bg-slate-200 text-slate-600"],
-    active: ["Oylamada", "bg-amber-100 text-amber-800"],
+    executed: ["Paid / executed", "bg-emerald-100 text-emerald-800"],
+    cancelled: ["Closed", "bg-slate-200 text-slate-600"],
+    passed: ["Approved, ready to execute", "bg-violet-100 text-violet-800"],
+    expired: ["Voting ended", "bg-slate-200 text-slate-600"],
+    active: ["Voting", "bg-amber-100 text-amber-800"],
   } as const;
   const key = status !== "active" ? status : passed ? "passed" : expired ? "expired" : "active";
   const [label, cls] = map[key];
@@ -1033,31 +1196,31 @@ function VoteBar({ yes, no, total, threshold }: { yes: number; no: number; total
       <div
         className="absolute inset-y-0 w-0.5 bg-slate-900"
         style={{ left: `${(threshold / total) * 100}%` }}
-        title="Eşik"
+        title="Approval threshold"
       />
     </div>
   );
 }
 
-// --- Daireler ---
+// --- Flats ---
 
 function FlatsTable({ state, role }: { state: ChainState; role: Role }) {
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-      <h2 className="text-lg font-bold">Daireler</h2>
+      <h2 className="text-lg font-bold">Flats</h2>
       <table className="mt-3 w-full text-sm">
         <thead className="text-left text-slate-500">
           <tr>
-            <th className="py-2">Daire</th>
-            <th>Cüzdan</th>
-            <th className="text-right">Ödenen aidat</th>
+            <th className="py-2">Flat</th>
+            <th>Wallet</th>
+            <th className="text-right">Dues paid</th>
           </tr>
         </thead>
         <tbody>
           {state.flats.map((f) => (
             <tr key={f.no} className={`border-t border-slate-100 ${role === f.no ? "bg-emerald-50" : ""}`}>
               <td className="py-2 font-medium">
-                Daire {f.no} {role === f.no && <span className="text-xs text-emerald-700">(sen)</span>}
+                Flat {f.no} {role === f.no && <span className="text-xs text-emerald-700">(you)</span>}
               </td>
               <td>
                 <a
@@ -1078,14 +1241,15 @@ function FlatsTable({ state, role }: { state: ChainState; role: Role }) {
   );
 }
 
-// --- Saldırı denemeleri ---
+// --- Attack attempts ---
 
 function AttackCard({ busy, onWithdraw, onFakeFlat }: { busy: string | null; onWithdraw: () => void; onFakeFlat: () => void }) {
   return (
     <section className="rounded-2xl border border-red-200 bg-red-50 p-6">
-      <h2 className="text-lg font-bold text-red-900">Kötü niyetli yönetici testi</h2>
+      <h2 className="text-lg font-bold text-red-900">Dishonest manager test</h2>
       <p className="text-sm text-red-800">
-        Sistemi kandırmayı dene. Kontrat bu işlemleri reddetmeli. Sonuç sağdaki işlem kaydında görünür.
+        Try to cheat the system. These are real transactions signed by the manager&apos;s key; the program
+        must reject them. The result appears in the activity log.
       </p>
       <div className="mt-4 flex flex-wrap gap-3">
         <button
@@ -1093,32 +1257,32 @@ function AttackCard({ busy, onWithdraw, onFakeFlat }: { busy: string | null; onW
           disabled={!!busy}
           className="rounded-xl bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800 disabled:opacity-40"
         >
-          Kasadan doğrudan para çekmeyi dene
+          Withdraw the vault directly
         </button>
         <button
           onClick={onFakeFlat}
           disabled={!!busy}
           className="rounded-xl border border-red-300 bg-white px-4 py-2 text-sm font-semibold text-red-800 hover:bg-red-100 disabled:opacity-40"
         >
-          Sahte 6. daire eklemeyi dene
+          Add a fake 6th flat
         </button>
       </div>
     </section>
   );
 }
 
-// --- İşlem kaydı ---
+// --- Activity log ---
 
 function ActivityLog({ logs, busy }: { logs: LogEntry[]; busy: string | null }) {
   return (
     <aside className="h-fit rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:sticky lg:top-6">
       <div className="flex items-center justify-between">
-        <h2 className="font-bold">İşlem kaydı</h2>
+        <h2 className="font-bold">Activity log</h2>
         {busy && <span className="animate-pulse text-xs text-violet-700">{busy}…</span>}
       </div>
-      <p className="text-xs text-slate-500">Her satır bir Solana işlemi. Bağlantıdan kendin doğrula.</p>
+      <p className="text-xs text-slate-500">Each line is a Solana transaction. Open the link to verify it yourself.</p>
       <ul className="mt-3 max-h-[70vh] space-y-2 overflow-y-auto text-sm">
-        {logs.length === 0 && <li className="text-slate-400">Henüz işlem yok.</li>}
+        {logs.length === 0 && <li className="text-slate-400">No activity yet.</li>}
         {logs.map((l, i) => (
           <li
             key={i}
@@ -1135,7 +1299,7 @@ function ActivityLog({ logs, busy }: { logs: LogEntry[]; busy: string | null }) 
                 rel="noreferrer"
                 className="ml-1 whitespace-nowrap text-xs text-violet-700 underline"
               >
-                işlem ↗
+                tx ↗
               </a>
             )}
           </li>

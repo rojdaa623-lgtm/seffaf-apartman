@@ -6,9 +6,9 @@ use crate::{
     state::{Apartment, Flat, Proposal, ProposalStatus, VoteRecord},
 };
 
-/// Bir daire sahibi bir öneriye onay ya da ret verir.
-/// Oy kaydı (öneri, daire no) başına tek PDA'dır: aynı daire iki kez oy veremez.
-/// Daire el değiştirse bile oy daire numarasına bağlı olduğu için çift oy mümkün değildir.
+/// A flat owner approves or rejects a proposal.
+/// The vote record is one PDA per (proposal, flat no): the same flat cannot vote twice.
+/// Even if the flat changes hands, the vote is tied to the flat number, so no double voting.
 #[derive(Accounts)]
 pub struct CastVote<'info> {
     #[account(mut)]

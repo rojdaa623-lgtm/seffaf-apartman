@@ -9,19 +9,19 @@ import {
 } from "@solana/web3.js";
 
 /**
- * Devnet demo kurulumu için "sponsor" cüzdanı.
- * Devnet'te airdrop sınırlı olduğu için demo cüzdanlarına SOL'u, sunucuda gizli tutulan
- * ve faucet'ten doldurulan bir sponsor cüzdan gönderir.
+ * "Sponsor" wallet for the devnet demo setup.
+ * Devnet airdrops are heavily rate-limited, so demo wallets are funded by a sponsor wallet
+ * whose secret key is kept on the server and which is topped up from a faucet.
  *
- * Ayar: SPONSOR_SECRET_KEY = sponsor cüzdanın gizli anahtarı (JSON sayı dizisi).
- * Yalnızca devnet içindir; gerçek değeri olan bir cüzdan buraya KONMAZ.
+ * Config: SPONSOR_SECRET_KEY = the sponsor's secret key (JSON number array).
+ * Devnet only: a wallet holding anything of real value must NEVER be used here.
  */
 
-const MANAGER_SOL = 0.15; // apartman, kasa, token, daire ve öneri hesaplarının kirası
-const RESIDENT_SOL = 0.02; // oy kayıtları ve işlem ücretleri
+const MANAGER_SOL = 0.15; // rent for apartment, vault, mint, flat and proposal accounts
+const RESIDENT_SOL = 0.02; // vote records and transaction fees
 const MAX_RESIDENTS = 5;
 
-// Basit kötüye kullanım koruması (sunucu örneği başına): IP başına saatte 3 kurulum.
+// Basic abuse protection (per server instance): 3 setups per IP per hour.
 const hits = new Map<string, number[]>();
 function rateLimited(ip: string): boolean {
   const now = Date.now();
@@ -53,9 +53,9 @@ export async function POST(request: Request) {
   const kp = sponsor();
   if (!kp) return Response.json({ configured: false });
 
-  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "yerel";
+  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
   if (rateLimited(ip)) {
-    return Response.json({ error: "Çok fazla demo kurulumu. Biraz sonra tekrar deneyin." }, { status: 429 });
+    return Response.json({ error: "Too many demo setups from this network. Please try again later." }, { status: 429 });
   }
 
   let manager: PublicKey;
@@ -65,10 +65,10 @@ export async function POST(request: Request) {
     manager = new PublicKey(body.manager ?? "");
     residents = (body.residents ?? []).map((r) => new PublicKey(r));
   } catch {
-    return Response.json({ error: "Geçersiz cüzdan adresi" }, { status: 400 });
+    return Response.json({ error: "Invalid wallet address" }, { status: 400 });
   }
   if (residents.length > MAX_RESIDENTS) {
-    return Response.json({ error: "Çok fazla cüzdan" }, { status: 400 });
+    return Response.json({ error: "Too many wallets" }, { status: 400 });
   }
 
   const connection = new Connection(rpcUrl(), "confirmed");
@@ -76,7 +76,7 @@ export async function POST(request: Request) {
   const balance = await connection.getBalance(kp.publicKey);
   if (balance < needed) {
     return Response.json(
-      { error: `Sponsor cüzdanda yeterli devnet SOL yok (${(balance / LAMPORTS_PER_SOL).toFixed(3)} SOL).` },
+      { error: `The sponsor wallet is out of devnet SOL (${(balance / LAMPORTS_PER_SOL).toFixed(3)} SOL left).` },
       { status: 503 },
     );
   }
@@ -100,6 +100,6 @@ export async function POST(request: Request) {
     const signature = await sendAndConfirmTransaction(connection, tx, [kp], { commitment: "confirmed" });
     return Response.json({ configured: true, signature });
   } catch (e) {
-    return Response.json({ error: `SOL gönderilemedi: ${(e as Error).message}` }, { status: 502 });
+    return Response.json({ error: `Could not send SOL: ${(e as Error).message}` }, { status: 502 });
   }
 }

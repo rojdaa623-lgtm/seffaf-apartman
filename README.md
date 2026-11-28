@@ -56,7 +56,9 @@ anchor/programs/seffaf_apartman/   Solana program (Rust, Anchor 1.2.2)
   src/state.rs                     account definitions
   tests/                           23 LiteSVM tests
 app/                               Next.js 16 web app
-  src/components/Dashboard.tsx     UI: role switcher, proposals, votes, history
+  src/app/page.tsx                 landing page (problem, how it works, security, FAQ)
+  src/components/Dashboard.tsx     live demo (/demo): role switcher, guided steps, proposals, votes, log
+  src/lib/sampleReceipt.ts         generates a sample e-Arşiv receipt so anyone can try the flow
   src/lib/solana.ts, demo.ts       client, PDAs, one-click demo setup
   src/app/api/receipt/             AI receipt reading (Claude vision, structured output)
   src/app/api/receipts/            off-chain receipt store (Neon Postgres)
@@ -104,45 +106,45 @@ scripts/dev.sh                     local validator (program preloaded) + dev ser
 
 | Attack | Defence | Test |
 |---|---|---|
-| Manager registers fake flats to win votes | `total_flats` fixed at init; registration closed after `finalize_setup`; flat numbers bounded `1..=total_flats`; each flat PDA can exist once | `sahte_daire_kaydedilemez` |
-| Manager withdraws directly from the vault | Vault authority is a PDA; only `execute_proposal` can sign | `yonetici_kasadan_dogrudan_para_cekemez` |
-| Approved payment redirected to manager | `recipient_token.owner == proposal.recipient` | `para_sadece_onerideki_aliciya_gider` |
-| Same proposal paid twice | Status set to `Executed` before CPI | `demo_senaryosu_bastan_sona` |
-| One flat votes twice | `VoteRecord` PDA per (proposal, flat) | `ayni_daire_iki_kez_oy_veremez` |
-| Voting for someone else's flat | Signer must equal `flat.owner` | `baskasinin_dairesi_adina_oy_verilemez` |
-| Spending without a receipt | `Payment` requires non-zero `receipt_hash` | `fissiz_harcama_onerisi_reddedilir` |
+| Manager registers fake flats to win votes | `total_flats` fixed at init; registration closed after `finalize_setup`; flat numbers bounded `1..=total_flats`; each flat PDA can exist once | `fake_flat_cannot_be_registered` |
+| Manager withdraws directly from the vault | Vault authority is a PDA; only `execute_proposal` can sign | `manager_cannot_withdraw_from_vault_directly` |
+| Approved payment redirected to manager | `recipient_token.owner == proposal.recipient` | `money_only_goes_to_proposed_recipient` |
+| Same proposal paid twice | Status set to `Executed` before CPI | `demo_scenario_end_to_end` |
+| One flat votes twice | `VoteRecord` PDA per (proposal, flat) | `same_flat_cannot_vote_twice` |
+| Voting for someone else's flat | Signer must equal `flat.owner` | `cannot_vote_for_someone_elses_flat` |
+| Spending without a receipt | `Payment` requires non-zero `receipt_hash` | `payment_proposal_without_receipt_is_rejected` |
 | Receipt swapped after approval | SHA-256 of the image is stored on-chain at proposal time; anyone can hash the original and compare | — |
-| Overspending / two proposals draining the vault | Balance check at create **and** execute | `odeme_aninda_kasa_yetersizse_odeme_yapilmaz` |
-| Old wallet keeps voting after a lost phone | `ChangeWallet` via vote; old key rejected afterwards | `cuzdan_degisikligi_oylamayla_yapilir` |
+| Overspending / two proposals draining the vault | Balance check at create **and** execute | `payment_fails_if_vault_is_short_at_execution` |
+| Old wallet keeps voting after a lost phone | `ChangeWallet` via vote; old key rejected afterwards | `wallet_change_requires_vote` |
 
 ### Tests
 
 23 tests run against the compiled program in [LiteSVM](https://github.com/LiteSVM/litesvm) (`anchor/programs/seffaf_apartman/tests/`), including time travel for deadline tests:
 
 ```
-demo_senaryosu_bastan_sona              full demo: 5 flats, 2/5 fails, 3/5 pays, no double pay
-esik_yaridan_fazla                      threshold for 1..10 flats
-dort_dairede_iki_evet_yetmez            exactly half is not a majority
-reddedilen_oneri_odenemez               rejected proposal cannot execute
-sahte_daire_kaydedilemez                fake-flat attack
-daireyi_sadece_yonetici_kaydeder
-yonetici_kasadan_dogrudan_para_cekemez  manager rug-pull attempt
-harcama_onerisini_sadece_yonetici_acar
-fissiz_harcama_onerisi_reddedilir
-kasadaki_paradan_fazla_harcama_onerilemez
-sifir_tutarli_harcama_onerilemez
-kurulum_kilitlenmeden_oneri_acilamaz
-para_sadece_onerideki_aliciya_gider
-odeme_aninda_kasa_yetersizse_odeme_yapilmaz
-ayni_daire_iki_kez_oy_veremez
-baskasinin_dairesi_adina_oy_verilemez
-aidatini_odemeyen_daire_de_oy_verebilir
-suresi_dolan_oneriye_oy_verilemez_ve_kapatilir
-oneriyi_acan_geri_cekebilir
-cuzdan_degisikligi_oylamayla_yapilir
-daire_sahibi_olmayan_degisiklik_oneremez
-yonetici_degisikligi_oylamayla_yapilir
-aidat_odemesi_daireye_islenir
+demo_scenario_end_to_end                          full demo: 5 flats, 2/5 fails, 3/5 pays, no double pay
+threshold_is_more_than_half                       threshold for 1..10 flats
+two_yes_of_four_flats_is_not_enough               exactly half is not a majority
+rejected_proposal_cannot_be_paid                  rejected proposal cannot execute
+fake_flat_cannot_be_registered                    fake-flat attack
+only_manager_registers_flats
+manager_cannot_withdraw_from_vault_directly       manager rug-pull attempt
+only_manager_opens_payment_proposals
+payment_proposal_without_receipt_is_rejected
+cannot_propose_more_than_vault_balance
+cannot_propose_zero_amount_payment
+no_proposals_before_setup_is_locked
+money_only_goes_to_proposed_recipient
+payment_fails_if_vault_is_short_at_execution
+same_flat_cannot_vote_twice
+cannot_vote_for_someone_elses_flat
+flat_with_unpaid_dues_can_still_vote
+expired_proposal_rejects_votes_and_can_be_closed
+proposer_can_withdraw_proposal
+wallet_change_requires_vote
+non_owner_cannot_propose_changes
+manager_change_requires_vote
+dues_payment_is_recorded_on_flat
 ```
 
 ---
@@ -170,7 +172,7 @@ Requires Docker only.
 ```bash
 docker compose up -d
 docker exec seffaf-dev bash -l /workspace/scripts/dev.sh   # local validator with the program preloaded + Next.js
-# open http://localhost:3000 → "Demo apartmanı kur"
+# open http://localhost:3000/demo → "Set up demo building"
 ```
 
 Run the program tests:
@@ -192,11 +194,11 @@ Environment variables (see `.env.example`):
 
 1. One click creates a 5-flat building, registers flats, **locks setup**, and every flat pays 1,000 tTRY → vault holds 5,000.
 2. **Attack:** the manager tries to add a 6th flat and to withdraw from the vault directly — both rejected by the program.
-3. Upload an elevator maintenance receipt → AI reads *"Asansör Bakım, 1.200 TL"* and flags anything odd.
+3. Click **Use a sample receipt** (or upload a photo) → AI reads the Turkish receipt (*"Asansör Bakım Ltd. Şti., ₺1,440 incl. VAT"*), fills the form in English and flags anything odd.
 4. 2/5 approvals: nothing moves. 3/5: payment goes to the vendor automatically.
 5. Open the transaction on Solana Explorer: *"Where did our dues go? Right here."*
 
-Switch roles (manager, flat 1–5, observer) from the top bar to see each perspective.
+Switch roles (Manager, Flat 1–5, Auditor) from the top bar to see each perspective. A step-by-step guide at the top of the demo always shows what to do next, and any resident can re-hash a receipt file to check it against the on-chain hash.
 
 ---
 
@@ -221,11 +223,3 @@ Switch roles (manager, flat 1–5, observer) from the top bar to see each perspe
 
 Solana · Rust · Anchor 1.2.2 · SPL Token · LiteSVM · Next.js 16 · TypeScript · Tailwind · Claude vision (structured outputs) · Neon Postgres · Vercel · Docker
 
----
-
-<details>
-<summary><b>Türkçe özet</b></summary>
-
-**Şeffaf Apartman**, aidatları yöneticinin hesabı yerine Solana'daki ortak bir kasaya yatırır. Kasanın anahtarı kimsede yoktur; para yalnızca dairelerin yarısından fazlası fişe dayalı bir harcama önerisini onaylarsa çıkar. Fişleri yapay zekâ okur ve şüpheli durumları işaretler. Her ödeme, oy ve fiş hash'i zincirde kayıtlıdır; herkes Solana Explorer'dan kontrol edebilir. Sahte daire, kasadan doğrudan para çekme, çift oy ve çift ödeme gibi saldırılar kontrat tarafından engellenir ve 23 testle doğrulanır.
-
-</details>

@@ -30,14 +30,14 @@ export const RPC_URL = process.env.NEXT_PUBLIC_SOLANA_RPC_URL || "http://localho
 export const IS_LOCAL = RPC_URL.includes("localhost") || RPC_URL.includes("127.0.0.1");
 export const PROGRAM_ID = new PublicKey(idlJson.address);
 
-/** tTRY 2 ondalıklı: 1 tTRY = 100 kuruş. */
+/** tTRY has 2 decimals: 1 tTRY = 100 kuruş (cents). */
 export const DECIMALS = 2;
 export const KURUS = 100;
 
 export const connection = new Connection(RPC_URL, "confirmed");
 
 // ---------------------------------------------------------------------------
-// Cüzdan: demo modunda her rol bir yerel anahtar çiftidir.
+// Wallet: in demo mode every role is a local keypair.
 // ---------------------------------------------------------------------------
 
 function keypairWallet(kp: Keypair) {
@@ -67,7 +67,7 @@ export function programFor(kp: Keypair): Program<SeffafApartman> {
 }
 
 // ---------------------------------------------------------------------------
-// PDA'lar (kontrattaki tohumlarla birebir aynı)
+// PDAs (same seeds as the on-chain program)
 // ---------------------------------------------------------------------------
 
 const u16le = (n: number) => {
@@ -104,7 +104,7 @@ export const pda = {
 };
 
 // ---------------------------------------------------------------------------
-// Yardımcılar
+// Helpers
 // ---------------------------------------------------------------------------
 
 export function explorerTx(sig: string): string {
@@ -129,7 +129,7 @@ export function short(pk: PublicKey | string): string {
 export function formatTry(kurus: number | bigint | BN): string {
   const n = BN.isBN(kurus) ? Number(kurus.toString()) : Number(kurus);
   return (
-    (n / KURUS).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) +
+    (n / KURUS).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) +
     " tTRY"
   );
 }
@@ -149,16 +149,47 @@ export async function tokenBalance(account: PublicKey): Promise<number> {
   }
 }
 
-/** Anchor/Solana hata mesajını okunabilir hâle getirir. */
+/** Human-readable text for the program's error codes (see anchor/.../error.rs). */
+const PROGRAM_ERRORS: Record<string, string> = {
+  NotManager: "Only the manager can do this",
+  NotAuthorized: "Only the manager or a flat owner can do this",
+  SetupLocked: "Setup is locked: no new flats can be registered; changes need a vote",
+  SetupNotLocked: "Setup has not been locked yet",
+  InvalidFlatNumber: "Invalid flat number",
+  FlatsNotAllRegistered: "All flats must be registered before setup can be locked",
+  InvalidTotalFlats: "Invalid total number of flats",
+  InvalidVotingPeriod: "Invalid voting period",
+  NameTooLong: "Apartment name is too long",
+  DescriptionTooLong: "Description is too long",
+  InvalidAmount: "Amount must be greater than zero",
+  InsufficientVaultBalance: "Not enough money in the vault",
+  InvalidOwner: "Invalid wallet address",
+  ReceiptRequired: "A payment proposal requires a receipt hash",
+  NotFlatOwner: "You are not the owner of this flat",
+  ProposalNotActive: "The proposal is not active",
+  VotingClosed: "Voting period has ended",
+  ThresholdNotReached: "Not enough approvals: more than half of the flats must approve",
+  MissingAccount: "A required account is missing",
+  AccountMismatch: "Account does not belong to this apartment or is not the expected one",
+  RecipientMismatch: "Recipient account does not match the proposal's recipient",
+  CannotCancel: "You cannot close this proposal (not yours, or voting has not ended)",
+  MathOverflow: "Arithmetic overflow",
+};
+
+/** Turns an Anchor/Solana error into a readable English message. */
 export function explainError(e: unknown): string {
   const err = e as { error?: { errorMessage?: string; errorCode?: { code?: string } }; logs?: string[]; message?: string };
-  if (err?.error?.errorMessage) return `${err.error.errorCode?.code}: ${err.error.errorMessage}`;
+  const code = err?.error?.errorCode?.code;
+  if (code) return `${code}: ${PROGRAM_ERRORS[code] ?? err.error?.errorMessage ?? ""}`;
   const logs: string[] = err?.logs ?? [];
-  const anchorLine = logs.find((l) => l.includes("Error Message:"));
-  if (anchorLine) return anchorLine.split("Error Message:")[1].trim();
+  const codeLine = logs.find((l) => l.includes("Error Code:"));
+  if (codeLine) {
+    const c = codeLine.split("Error Code:")[1].trim().split(".")[0];
+    if (PROGRAM_ERRORS[c]) return `${c}: ${PROGRAM_ERRORS[c]}`;
+  }
   const msg = err?.message ?? String(e);
-  if (msg.includes("already in use")) return "Bu kayit zaten var (ornegin ayni daire ikinci kez oy veremez).";
-  if (msg.includes("owner does not match")) return "Reddedildi: kasanin sahibi bu cuzdan degil.";
+  if (msg.includes("already in use")) return "This record already exists (e.g. a flat cannot vote twice).";
+  if (msg.includes("owner does not match")) return "Rejected: this wallet is not the vault's owner.";
   return msg;
 }
 

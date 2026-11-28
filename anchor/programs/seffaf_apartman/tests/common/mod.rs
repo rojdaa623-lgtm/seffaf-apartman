@@ -1,5 +1,5 @@
-//! Testler için ortak yardımcılar: sahte bir Solana ortamı (LiteSVM),
-//! apartman kurulumu, token hesapları ve işlem gönderme.
+//! Shared test helpers: an in-process Solana runtime (LiteSVM),
+//! apartment setup, token accounts and sending transactions.
 #![allow(dead_code)]
 
 use anchor_lang::{
@@ -20,18 +20,18 @@ use seffaf_apartman::{
 };
 
 pub const LAMPORTS: u64 = 1_000_000_000;
-/// tTRY token'ı 2 ondalıklı: 1 tTRY = 100 kuruş.
+/// tTRY has 2 decimals: 1 tTRY = 100 kuruş (cents).
 pub const DECIMALS: u8 = 2;
 pub const TL: u64 = 100;
 pub const VOTING_PERIOD: i64 = 3 * 24 * 60 * 60;
-/// Örnek fiş hash'i (gerçekte fiş görselinin SHA-256'sı).
+/// Sample receipt hash (in the app, the SHA-256 of the receipt image).
 pub const RECEIPT: [u8; 32] = [7u8; 32];
 
 pub fn token_program() -> Pubkey {
     anchor_spl::token::ID
 }
 
-/// İşlemi gönderir. İlk imzacı işlem ücretini öder.
+/// Sends a transaction. The first signer pays the fee.
 pub fn send(svm: &mut LiteSVM, ixs: &[Instruction], signers: &[&Keypair]) -> TransactionResult {
     svm.expire_blockhash();
     let blockhash = svm.latest_blockhash();
@@ -46,7 +46,7 @@ pub fn send(svm: &mut LiteSVM, ixs: &[Instruction], signers: &[&Keypair]) -> Tra
     svm.send_transaction(tx)
 }
 
-/// İşlem başarılı olmalı; değilse logları göster.
+/// The transaction must succeed; otherwise print its logs.
 pub fn expect_ok(res: TransactionResult) {
     if let Err(e) = res {
         panic!(
@@ -57,7 +57,7 @@ pub fn expect_ok(res: TransactionResult) {
     }
 }
 
-/// İşlem başarısız olmalı ve loglarda beklenen hata geçmeli.
+/// The transaction must fail and the logs must contain the expected error.
 pub fn expect_err(res: TransactionResult, needle: &str) {
     match res {
         Ok(meta) => panic!(
@@ -82,7 +82,7 @@ pub struct TestEnv {
     pub svm: LiteSVM,
     pub program_id: Pubkey,
     pub manager: Keypair,
-    /// residents[i] -> daire i+1'in sahibi
+    /// residents[i] -> owner of flat i+1
     pub residents: Vec<Keypair>,
     pub mint: Pubkey,
     pub apartment: Pubkey,
@@ -91,7 +91,7 @@ pub struct TestEnv {
 }
 
 impl TestEnv {
-    /// Apartmanı kurar ama daireleri kaydetmez.
+    /// Creates the apartment but does not register flats.
     pub fn new(total_flats: u16) -> Self {
         let program_id = seffaf_apartman::id();
         let mut svm = LiteSVM::new();
@@ -151,7 +151,7 @@ impl TestEnv {
         env
     }
 
-    /// Apartmanı kurar, tüm daireleri kaydeder ve kurulumu kilitler.
+    /// Creates the apartment, registers all flats and locks setup.
     pub fn setup(total_flats: u16) -> Self {
         let mut env = Self::new(total_flats);
         env.register_all();
@@ -164,7 +164,7 @@ impl TestEnv {
         self.residents[(flat_no - 1) as usize].insecure_clone()
     }
 
-    // ---------- PDA'lar ----------
+    // ---------- PDAs ----------
 
     pub fn flat_pda(&self, flat_no: u16) -> Pubkey {
         Pubkey::find_program_address(
@@ -190,12 +190,12 @@ impl TestEnv {
         .0
     }
 
-    // ---------- Hesap okuma ----------
+    // ---------- Reading accounts ----------
 
     pub fn fetch<T: AccountDeserialize>(&self, address: &Pubkey) -> T {
-        let account = self.svm.get_account(address).expect("hesap bulunamadi");
+        let account = self.svm.get_account(address).expect("account not found");
         let mut data: &[u8] = &account.data;
-        T::try_deserialize(&mut data).expect("hesap okunamadi")
+        T::try_deserialize(&mut data).expect("account could not be deserialized")
     }
 
     pub fn apartment_state(&self) -> Apartment {
@@ -210,16 +210,16 @@ impl TestEnv {
         self.fetch(proposal)
     }
 
-    // ---------- Token hesapları (doğrudan bellekte oluşturulur) ----------
+    // ---------- Token accounts (created directly in memory) ----------
 
     fn create_mint(&mut self, mint: Pubkey) {
-        // SPL Token Mint düzeni: 82 byte
+        // SPL Token Mint layout: 82 bytes
         let mut data = vec![0u8; 82];
-        data[0..4].copy_from_slice(&1u32.to_le_bytes()); // mint yetkisi var
+        data[0..4].copy_from_slice(&1u32.to_le_bytes()); // has a mint authority
         data[4..36].copy_from_slice(self.manager.pubkey().as_ref());
-        data[36..44].copy_from_slice(&0u64.to_le_bytes()); // arz
+        data[36..44].copy_from_slice(&0u64.to_le_bytes()); // supply
         data[44] = DECIMALS;
-        data[45] = 1; // başlatıldı
+        data[45] = 1; // initialized
         let lamports = self.svm.minimum_balance_for_rent_exemption(data.len());
         self.svm
             .set_account(
@@ -235,15 +235,15 @@ impl TestEnv {
             .unwrap();
     }
 
-    /// Verilen sahibe ait, içinde `amount` kadar tTRY olan bir token hesabı oluşturur.
+    /// Creates a token account for `owner` holding `amount` tTRY.
     pub fn create_token_account(&mut self, owner: &Pubkey, amount: u64) -> Pubkey {
         let address = Pubkey::new_unique();
-        // SPL Token Account düzeni: 165 byte
+        // SPL Token Account layout: 165 bytes
         let mut data = vec![0u8; 165];
         data[0..32].copy_from_slice(self.mint.as_ref());
         data[32..64].copy_from_slice(owner.as_ref());
         data[64..72].copy_from_slice(&amount.to_le_bytes());
-        data[108] = 1; // durum: başlatıldı
+        data[108] = 1; // state: initialized
         let lamports = self.svm.minimum_balance_for_rent_exemption(data.len());
         self.svm
             .set_account(
@@ -261,7 +261,7 @@ impl TestEnv {
     }
 
     pub fn token_balance(&self, address: &Pubkey) -> u64 {
-        let account = self.svm.get_account(address).expect("token hesabi yok");
+        let account = self.svm.get_account(address).expect("token account missing");
         u64::from_le_bytes(account.data[64..72].try_into().unwrap())
     }
 
@@ -269,7 +269,7 @@ impl TestEnv {
         self.token_balance(&self.vault)
     }
 
-    // ---------- Zaman ----------
+    // ---------- Time ----------
 
     pub fn warp(&mut self, seconds: i64) {
         let mut clock: Clock = self.svm.get_sysvar();
@@ -277,7 +277,7 @@ impl TestEnv {
         self.svm.set_sysvar(&clock);
     }
 
-    // ---------- Kontrat çağrıları ----------
+    // ---------- Program calls ----------
 
     pub fn register_flat(&mut self, signer: &Keypair, flat_no: u16, owner: Pubkey) -> TransactionResult {
         let ix = Instruction::new_with_bytes(
@@ -315,7 +315,7 @@ impl TestEnv {
         send(&mut self.svm, &[ix], &[signer])
     }
 
-    /// `payer` kendi cüzdanından (içinde `amount` olan yeni bir token hesabı) aidat öder.
+    /// `payer` pays dues from their own wallet (a fresh token account holding `amount`).
     pub fn pay_dues(&mut self, payer: &Keypair, flat_no: u16, amount: u64) -> TransactionResult {
         let payer_token = self.create_token_account(&payer.pubkey(), amount);
         let ix = Instruction::new_with_bytes(
@@ -335,7 +335,7 @@ impl TestEnv {
         send(&mut self.svm, &[ix], &[payer])
     }
 
-    /// Tüm daireler aidatını öder.
+    /// Every flat pays its dues.
     pub fn pay_all(&mut self, amount: u64) {
         for flat_no in 1..=self.total_flats {
             let r = self.resident(flat_no);
@@ -343,7 +343,7 @@ impl TestEnv {
         }
     }
 
-    /// Öneri açar. Dönen adres, öneri başarılı olursa oluşacak hesaptır.
+    /// Opens a proposal. The returned address is the account created if it succeeds.
     pub fn create_proposal(
         &mut self,
         signer: &Keypair,
@@ -358,7 +358,7 @@ impl TestEnv {
             &seffaf_apartman::instruction::CreateProposal {
                 kind,
                 receipt_hash,
-                description: "Test onerisi".to_string(),
+                description: "Test proposal".to_string(),
             }
             .data(),
             seffaf_apartman::accounts::CreateProposal {
@@ -375,7 +375,7 @@ impl TestEnv {
         (proposal, res)
     }
 
-    /// Yönetici harcama önerisi açar; başarılı olmalı.
+    /// The manager opens a payment proposal; it must succeed.
     pub fn propose_payment(&mut self, recipient: Pubkey, amount: u64) -> Pubkey {
         let manager = self.manager.insecure_clone();
         let (p, res) = self.create_proposal(
@@ -405,7 +405,7 @@ impl TestEnv {
         send(&mut self.svm, &[ix], &[voter])
     }
 
-    /// Daire sahipleri (flat_nos) sırayla oy verir; hepsi başarılı olmalı.
+    /// Owners of `flat_nos` vote in turn; every vote must succeed.
     pub fn votes(&mut self, proposal: &Pubkey, flat_nos: &[u16], approve: bool) {
         for &n in flat_nos {
             let r = self.resident(n);

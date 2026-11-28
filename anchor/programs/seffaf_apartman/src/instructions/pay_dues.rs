@@ -6,8 +6,8 @@ use crate::{
     state::{Apartment, Flat},
 };
 
-/// Aidatı ortak kasaya yatırır. Herkes herhangi bir daire adına ödeyebilir
-/// (ör. ev sahibi kiracı adına). Ödeme dairenin kaydına işlenir.
+/// Pays dues into the shared vault. Anyone can pay on behalf of any flat
+/// (e.g. a landlord for a tenant). The payment is recorded on the flat.
 #[derive(Accounts)]
 pub struct PayDues<'info> {
     #[account(mut)]

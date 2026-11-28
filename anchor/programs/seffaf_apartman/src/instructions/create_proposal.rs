@@ -7,11 +7,11 @@ use crate::{
     state::{Apartment, Flat, Proposal, ProposalKind, ProposalStatus},
 };
 
-/// Yeni bir öneri açar. Üç tür vardır:
-/// - Payment (harcama): yalnızca yönetici açar, fiş hash'i zorunlu,
-///   tutar kasadaki parayı aşamaz.
-/// - ChangeWallet (cüzdan değişikliği): yönetici veya herhangi bir daire sahibi açar.
-/// - ChangeManager (yönetici değişikliği): yönetici veya herhangi bir daire sahibi açar.
+/// Opens a new proposal. There are three kinds:
+/// - Payment: only the manager can open it, a receipt hash is required,
+///   and the amount cannot exceed the vault balance.
+/// - ChangeWallet: opened by the manager or any flat owner.
+/// - ChangeManager: opened by the manager or any flat owner.
 #[derive(Accounts)]
 pub struct CreateProposal<'info> {
     #[account(mut)]
@@ -33,11 +33,11 @@ pub struct CreateProposal<'info> {
     )]
     pub proposal: Account<'info, Proposal>,
 
-    /// Kasa bakiyesini kontrol etmek için.
+    /// Used to check the vault balance.
     #[account(address = apartment.vault @ ErrorCode::AccountMismatch)]
     pub vault: InterfaceAccount<'info, TokenAccount>,
 
-    /// Daire sahibi olarak öneri açılıyorsa, öneriyi açanın dairesi.
+    /// If the proposer is a flat owner, the proposer's flat.
     pub proposer_flat: Option<Account<'info, Flat>>,
 
     pub system_program: Program<'info, System>,

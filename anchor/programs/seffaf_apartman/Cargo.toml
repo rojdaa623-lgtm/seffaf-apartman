@@ -1,7 +1,7 @@
 [package]
 name = "seffaf_apartman"
 version = "0.1.0"
-description = "Seffaf Apartman: aidat kasasi, cogunluk onayli harcama"
+description = "Seffaf Apartman: shared apartment-dues vault with majority-approved spending"
 edition.workspace = true
 rust-version.workspace = true
 

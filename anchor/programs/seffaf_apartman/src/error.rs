@@ -1,5 +1,8 @@
 use anchor_lang::prelude::*;
 
+// Messages are in Turkish on purpose: they are what Turkish residents would see in a
+// wallet or explorer. The web app maps each error code to English (app/src/lib/solana.ts).
+// They are kept unchanged so this source matches the program deployed on devnet.
 #[error_code]
 pub enum ErrorCode {
     #[msg("Bu islemi yalnizca yonetici yapabilir")]

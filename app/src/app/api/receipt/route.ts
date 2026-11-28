@@ -3,34 +3,34 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import * as z from "zod/v4";
 
 /**
- * Fiş okuma: yüklenen fiş fotoğrafını Claude'a gönderir ve yapılandırılmış bilgi döndürür.
- * API anahtarı proje kökündeki .env dosyasından okunur (ANTHROPIC_API_KEY).
- * Anahtar yoksa { configured: false } döner; arayüz elle girişe geçer.
+ * Receipt reading: sends the uploaded receipt photo to Claude and returns structured data.
+ * The API key is read from the environment (ANTHROPIC_API_KEY).
+ * Without a key it returns { configured: false } and the UI falls back to manual entry.
  */
 
 const ReceiptSchema = z.object({
-  okunabilir: z.boolean().describe("Görsel gerçekten okunabilir bir fiş/fatura mı"),
-  firma: z.string().describe("Satıcı firma adı"),
-  tarih: z.string().describe("Fiş tarihi, YYYY-MM-DD biçiminde; okunamıyorsa boş"),
-  toplam_tutar: z.number().describe("KDV dahil toplam tutar, TL"),
-  kdv: z.number().describe("KDV tutarı, TL; yoksa 0"),
-  kategori: z.enum([
-    "asansor",
-    "temizlik",
-    "elektrik",
-    "su",
-    "dogalgaz",
-    "bakim_onarim",
-    "guvenlik",
-    "bahce",
-    "diger",
+  readable: z.boolean().describe("Whether the image really is a readable receipt or invoice"),
+  vendor: z.string().describe("Seller / company name as printed"),
+  date: z.string().describe("Receipt date as YYYY-MM-DD; empty if unreadable"),
+  total: z.number().describe("Grand total including VAT, in Turkish lira"),
+  vat: z.number().describe("VAT (KDV) amount in Turkish lira; 0 if none"),
+  category: z.enum([
+    "elevator",
+    "cleaning",
+    "electricity",
+    "water",
+    "natural_gas",
+    "maintenance",
+    "security",
+    "garden",
+    "other",
   ]),
-  kalemler: z.array(z.object({ ad: z.string(), tutar: z.number() })),
-  aciklama: z.string().describe("Sakinlerin göreceği tek cümlelik harcama açıklaması"),
-  e_arsiv_karekod_var: z.boolean().describe("Fişte e-Arşiv/e-Fatura karekodu görünüyor mu"),
-  suphe_uyarilari: z
+  items: z.array(z.object({ name: z.string(), amount: z.number() })),
+  description: z.string().describe("One-sentence English description of the expense for residents"),
+  e_invoice_qr: z.boolean().describe("Whether an e-Arşiv / e-Fatura QR code is visible"),
+  warnings: z
     .array(z.string())
-    .describe("Sakinlerin dikkat etmesi gereken tutarsızlıklar; yoksa boş liste"),
+    .describe("Inconsistencies residents should look at before voting; empty list if none"),
 });
 
 export type ReceiptData = z.infer<typeof ReceiptSchema>;
@@ -38,15 +38,47 @@ export type ReceiptData = z.infer<typeof ReceiptSchema>;
 const MEDIA_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"] as const;
 type MediaType = (typeof MEDIA_TYPES)[number];
 
+/** ~1600px JPEG is well under this; anything bigger is not a downscaled receipt photo. */
+const MAX_BASE64_CHARS = 3_000_000;
+
+// Basic abuse protection (per server instance): 10 receipt reads per IP per hour,
+// so a public demo cannot drain the API credit.
+const READS_PER_HOUR = 10;
+const hits = new Map<string, number[]>();
+function rateLimited(ip: string): boolean {
+  const now = Date.now();
+  const recent = (hits.get(ip) ?? []).filter((t) => now - t < 60 * 60 * 1000);
+  if (recent.length >= READS_PER_HOUR) return true;
+  hits.set(ip, [...recent, now]);
+  return false;
+}
+
 export async function POST(request: Request) {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
     return Response.json({ configured: false });
   }
 
-  const body = (await request.json()) as { imageBase64?: string; mediaType?: string };
-  if (!body.imageBase64 || !MEDIA_TYPES.includes(body.mediaType as MediaType)) {
-    return Response.json({ error: "Geçersiz görsel" }, { status: 400 });
+  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+  if (rateLimited(ip)) {
+    return Response.json(
+      { configured: true, error: "Too many receipt reads from this network. Please try again later." },
+      { status: 429 },
+    );
+  }
+
+  let body: { imageBase64?: string; mediaType?: string };
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json({ error: "Invalid request" }, { status: 400 });
+  }
+  if (
+    !body.imageBase64 ||
+    body.imageBase64.length > MAX_BASE64_CHARS ||
+    !MEDIA_TYPES.includes(body.mediaType as MediaType)
+  ) {
+    return Response.json({ error: "Invalid image" }, { status: 400 });
   }
 
   const today = new Date().toISOString().slice(0, 10);
@@ -59,15 +91,15 @@ export async function POST(request: Request) {
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
       system:
-        "Bir apartman yönetim uygulamasında fiş ve fatura okuyorsun. " +
-        "Yönetici bir gider fişinin fotoğrafını yükler; senin çıkardığın bilgiler, " +
-        "harcamayı onaylayacak olan daire sakinlerine gösterilir. Bu yüzden yalnızca " +
-        "fişte gerçekten yazanı aktar, tahmin ettiğin bir değeri kesinmiş gibi yazma. " +
-        "Okuyamadığın alanı boş bırak veya 0 yaz ve bunu şüphe uyarılarında belirt. " +
-        "Şüphe uyarıları: kalemlerin toplamı genel toplamla tutmuyorsa, fiş tarihi " +
-        "bugünden 60 günden eskiyse veya gelecekteyse, fiş el yazısıysa ya da " +
-        "silinti/düzeltme içeriyorsa, apartman gideriyle ilgisiz kalemler varsa, " +
-        "görsel bir fiş değilse. Uyarıları kısa ve Türkçe yaz.",
+        "You read receipts and invoices for an apartment-building management app in Turkey. " +
+        "The building manager uploads a photo of an expense receipt; what you extract is shown " +
+        "to the residents who must approve the payment. So only report what is actually printed " +
+        "on the receipt and never present a guess as fact. Leave unreadable fields empty (or 0) " +
+        "and mention it in the warnings. Raise a warning when: line items do not add up to the " +
+        "total, the receipt date is more than 60 days before today or in the future, the receipt " +
+        "is handwritten or shows erasures/corrections, it contains items unrelated to building " +
+        "expenses, or the image is not a receipt. Receipts are usually in Turkish; write the " +
+        "description and warnings in short, plain English.",
       messages: [
         {
           role: "user",
@@ -80,7 +112,7 @@ export async function POST(request: Request) {
                 data: body.imageBase64,
               },
             },
-            { type: "text", text: `Bugünün tarihi: ${today}. Bu fişi oku.` },
+            { type: "text", text: `Today's date: ${today}. Read this receipt.` },
           ],
         },
       ],
@@ -88,18 +120,18 @@ export async function POST(request: Request) {
     });
 
     if (message.stop_reason === "refusal") {
-      return Response.json({ configured: true, error: "Fiş okunamadı (model reddetti)." });
+      return Response.json({ configured: true, error: "Could not read the receipt (the model declined)." });
     }
     if (!message.parsed_output) {
-      return Response.json({ configured: true, error: "Fiş okunamadı." });
+      return Response.json({ configured: true, error: "Could not read the receipt." });
     }
     return Response.json({ configured: true, receipt: message.parsed_output });
   } catch (error) {
-    let msg = "Fiş okuma servisine ulaşılamadı.";
-    if (error instanceof Anthropic.AuthenticationError) msg = "API anahtarı geçersiz.";
-    else if (error instanceof Anthropic.RateLimitError) msg = "Çok fazla istek, biraz sonra tekrar deneyin.";
-    else if (error instanceof Anthropic.BadRequestError) msg = `İstek hatalı: ${error.message}`;
-    else if (error instanceof Anthropic.APIError) msg = `API hatası (${error.status}).`;
+    let msg = "The receipt-reading service is unreachable.";
+    if (error instanceof Anthropic.AuthenticationError) msg = "The API key is invalid.";
+    else if (error instanceof Anthropic.RateLimitError) msg = "Too many requests, please try again shortly.";
+    else if (error instanceof Anthropic.BadRequestError) msg = `Bad request: ${error.message}`;
+    else if (error instanceof Anthropic.APIError) msg = `API error (${error.status}).`;
     return Response.json({ configured: true, error: msg }, { status: 502 });
   }
 }

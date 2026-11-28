@@ -4,28 +4,28 @@ services:
     image: seffaf-apartman-dev
     container_name: seffaf-dev
     working_dir: /workspace
-    # solana-test-validator io_uring kullanır; Docker'ın varsayılan seccomp profili bunu engeller.
-    # Yalnızca bu yerel geliştirme container'ı için açılır.
+    # solana-test-validator uses io_uring, which Docker's default seccomp profile blocks.
+    # Relaxed only for this local development container.
     security_opt:
       - seccomp=unconfined
     environment:
-      # Windows klasöründen gelen değişiklikleri Next.js'in fark etmesi için
+      # So Next.js notices file changes coming from the Windows host folder
       - WATCHPACK_POLLING=true
     volumes:
-      # Kod: bu klasör (Windows'tan görünür, OneDrive'da yedeklenir)
+      # Source code: this folder (visible from the host)
       - .:/workspace
-      # Ağır, otomatik oluşan klasörler: Docker'ın hızlı diskinde (OneDrive'a girmez)
+      # Heavy generated folders live on Docker's fast disk, not on the host
       - anchor-target:/workspace/anchor/target
       - anchor-node-modules:/workspace/anchor/node_modules
       - app-node-modules:/workspace/app/node_modules
       - app-next:/workspace/app/.next
-      # Cüzdan anahtarı ve Solana ayarları: container silinse de kalır
+      # Wallet key and Solana config survive container removal
       - solana-config:/root/.config/solana
-      # Derleme önbelleği (tekrar derlemeleri hızlandırır)
+      # Build cache (speeds up rebuilds)
       - cargo-registry:/root/.cargo/registry
     ports:
-      - "3000:3000"   # Next.js arayüzü
-      - "8899:8899"   # solana-test-validator RPC (yerel yedek)
+      - "3000:3000"   # Next.js web app
+      - "8899:8899"   # solana-test-validator RPC (local fallback)
       - "8900:8900"   # solana-test-validator websocket
     command: sleep infinity
 
