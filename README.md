@@ -246,7 +246,7 @@ What a resident has to trust, and what they can check for themselves.
 | **Program upgrade authority.** On devnet the deployer key (`C4b6…bbC9`) can upgrade the program | An upgrade could change the rules, including who can move the vault | Mainnet: hand the upgrade authority to a multisig with a timelock (e.g. Squads), then make the program immutable once audited |
 | **AI reading** is produced and stored by our server under the file's hash | A compromised server could misreport what the AI saw | Residents can always open the verified receipt themselves; the AI only advises |
 | **Duplicate receipts** are blocked in the UI (hash, ETTN, printed number/date/total) | A manager using another client could reuse a receipt; voters still see the warning | Enforce in the program with a receipt PDA seeded by the hash / ETTN (needs a redeploy) |
-| **tTRY test token**: the demo manager is its mint authority | Only for the demo; minting doesn't touch the vault | Real money: a lira stablecoin, or the hybrid model with open banking |
+| **tTRY test token**: the demo manager is its mint authority | Only for the demo; minting doesn't touch the vault | No token in production: lira stays in a bank, payments via open banking (see *Money* below) |
 | **Demo wallets** live in the browser and are funded by a sponsor wallet | Demo convenience only | Embedded wallets (phone login) per resident |
 | **Invoice authenticity** is checked offline (QR consistency) | A perfectly forged QR would pass | Fetch the invoice from e-invoice integrator APIs by ETTN (see below) |
 
@@ -267,11 +267,17 @@ Trust comes from reading data where it is created, not from files people upload.
 
 The on-chain `receipt_hash` field already fits this: today it holds the SHA-256 of the receipt image; with an integrator feed it holds the hash of the official e-invoice XML. No program change is needed.
 
+## Money: a test token in the demo, a bank account in production
+
+**In the demo**, amounts move as **tTRY**, a worthless test token on Solana devnet that stands in for Turkish lira. Each demo building creates its own tTRY token (2 decimals; the demo manager is its mint authority) and labels **1 tTRY = ₺1** for readability. It has no value, is not pegged to anything and cannot be exchanged for money.
+
+**In the real product, no crypto is used for payments.** Paying with crypto assets is prohibited in Turkey (Central Bank of the Republic of Turkey, *Regulation on the Disuse of Crypto Assets in Payments*, 2021). So the money stays in the building's bank account in Turkish lira, and Solana is only the tamper-proof record of votes and approved payments. Once a payment is approved on-chain, it is made through open banking, and the bank's confirmation is checked against the approved proposal (recipient and amount). The program's rules (majority approval, fixed recipient, receipt hash) stay exactly the same; only the vault becomes a record of approvals instead of a token account.
+
 ## Design decisions & roadmap
 
 | Area | Hackathon | Next |
 |---|---|---|
-| Currency | Devnet test token **tTRY** (2 decimals) | Hybrid: money stays in a bank, chain is the approval & audit layer; or stablecoin |
+| Currency | Devnet test token **tTRY** (2 decimals, worthless) | Lira stays in the building's bank account; Solana is the tamper-proof record of votes and approved payments; payments are made through open banking |
 | Wallets | Generated demo keypairs | Embedded wallets (Privy / Web3Auth), Solana Mobile |
 | Fees | Sponsor wallet | Fee payer / gasless |
 | Receipt authenticity | Hash + offline e-Arşiv QR checks + AI warnings | Invoice fetched from e-invoice integrator APIs by ETTN; no uploads |

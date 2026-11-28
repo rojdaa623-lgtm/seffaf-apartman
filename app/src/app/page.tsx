@@ -357,7 +357,7 @@ function Faq() {
   const qs = [
     [
       "Is this real money?",
-      "No. The demo runs on Solana devnet with tTRY, a test token that stands in for Turkish lira. In production, dues would be held in a lira-pegged stablecoin and residents could pay from their banking app through an on-ramp.",
+      "No. The demo runs on Solana devnet with tTRY, a worthless test token that stands in for Turkish lira. Paying with crypto is not allowed in Turkey, so in the real product the money stays in the building's bank account and payments are made through open banking; Solana only keeps the tamper-proof record of votes and approved payments.",
     ],
     [
       "Do residents need to understand crypto?",
