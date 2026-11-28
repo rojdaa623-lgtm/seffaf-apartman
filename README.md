@@ -365,6 +365,11 @@ The on-chain `receipt_hash` field already fits this: today it holds the SHA-256 
 
 **In the real product, no crypto is used for payments.** Paying with crypto assets is prohibited in Turkey (Central Bank of the Republic of Turkey, *Regulation on the Disuse of Crypto Assets in Payments*, 2021). So the money stays in the building's bank account in Turkish lira, and Solana is only the tamper-proof record of votes and approved payments. Once a payment is approved on-chain, it is made through open banking, and the bank's confirmation is checked against the approved proposal (recipient and amount). The program's rules (majority approval, fixed recipient, receipt hash) stay exactly the same; only the vault becomes a record of approvals instead of a token account.
 
+## Known limitations
+
+- **Upgrade authority is the deployer's wallet (devnet).** The program was deployed from a single devnet key (`C4b6…bbC9`), which can still upgrade it. We kept it on purpose during the hackathon so bugs found in testing could be fixed quickly; it holds only worthless devnet SOL. Because an upgrade could change the rules, the real product hands the upgrade authority to a multisig with a timelock (e.g. [Squads](https://squads.so)) controlled by independent parties, and makes the program immutable once audited. Anyone can check the current authority on Solana Explorer.
+- **A reused receipt is not blocked on-chain.** The program accepts a second payment proposal with the same receipt hash (proven by `known_gap_same_receipt_hash_is_not_blocked_on_chain`). The web app blocks it, voters see the warning, and no payment can leave the vault without 4 of 6 approvals. An on-chain guard (a receipt PDA seeded by the hash) would only catch a byte-identical file, since a new photo of the same invoice has a different hash; the real fix is checking the e-invoice ETTN fetched from an integrator. Adding the guard needs a program upgrade (≈2 devnet SOL for the upgrade buffer) and a coordinated client release, so it was left for after the hackathon.
+
 ## Future work
 
 Not done for the hackathon, listed so nobody mistakes them for done:
