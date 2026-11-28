@@ -20,6 +20,8 @@ import {
   KURUS,
   connection,
   TOKEN_PROGRAM_ID,
+  Transaction,
+  sendAndConfirmTransaction,
 } from "./solana";
 
 const STORAGE_KEY = "seffaf-apartman-demo-v1";
@@ -192,11 +194,9 @@ export async function setupDemo(
     const res = await fetch("/api/fund", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        manager: manager.publicKey.toBase58(),
-        // The wallet-owned flat also gets a little test SOL to pay for its own votes.
-        residents: [...residents.map((r) => r.publicKey.toBase58()), ...(walletOwner ? [walletOwner.toBase58()] : [])],
-      }),
+      // Only the manager gets SOL (for rent). Residents, including a wallet-owned flat, get none:
+      // the sponsor pays the fee of every later transaction.
+      body: JSON.stringify({ manager: manager.publicKey.toBase58() }),
     });
     const data = await res.json();
     if (data.configured === false) throw new Error("Sponsor wallet is not configured (SPONSOR_SECRET_KEY).");
@@ -263,8 +263,9 @@ export async function setupDemo(
       getOrCreateAssociatedTokenAccount(connection, manager, mint, r.publicKey),
     );
     await busy("test money", () => mintTo(connection, manager, mint, ata.address, manager, MONTHLY_DUES));
-    sig = await busy(`flat ${i + 1}'s dues`, () =>
-      programFor(r)
+    // Residents hold no SOL: the manager's account pays the network fee of this setup step.
+    sig = await busy(`flat ${i + 1}'s dues`, async () => {
+      const ix = await programFor(r)
         .methods.payDues(new BN(MONTHLY_DUES))
         .accountsPartial({
           payer: r.publicKey,
@@ -275,8 +276,9 @@ export async function setupDemo(
           vault,
           tokenProgram: TOKEN_PROGRAM_ID,
         })
-        .rpc(),
-    );
+        .instruction();
+      return sendAndConfirmTransaction(connection, new Transaction().add(ix), [manager, r]);
+    });
     log(`Flat ${i + 1} paid its dues (1,000 tTRY).`, sig);
   }
   if (walletFlat) {

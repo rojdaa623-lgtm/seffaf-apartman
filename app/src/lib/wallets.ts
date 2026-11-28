@@ -11,7 +11,7 @@
  * The app never sees a private key: every transaction is approved and signed inside the wallet.
  */
 
-import { PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
+import { Keypair, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 
 const CHAIN = "solana:devnet";
 const REMEMBER_KEY = "seffaf-apartman-wallet";
@@ -57,7 +57,31 @@ export type ConnectedWallet = {
   disconnect(): Promise<void>;
   /** Called with the new account, or null when the wallet disconnects. Returns an unsubscribe. */
   onChange(cb: (publicKey: PublicKey | null) => void): () => void;
+  /** True for the demo accounts whose keys this browser holds (test network only). */
+  demo?: boolean;
 };
+
+/**
+ * A demo account (manager or flat 1–5) used like a wallet: its key was created for the demo and
+ * lives only in this browser, so it signs without a pop-up.
+ */
+export function demoWallet(kp: Keypair, name: string): ConnectedWallet {
+  const sign = <T extends Transaction | VersionedTransaction>(tx: T): T => {
+    if (tx instanceof VersionedTransaction) tx.sign([kp]);
+    else tx.partialSign(kp);
+    return tx;
+  };
+  return {
+    name,
+    icon: "",
+    publicKey: kp.publicKey,
+    signTransaction: async (tx) => sign(tx),
+    signAllTransactions: async (txs) => txs.map(sign),
+    disconnect: async () => {},
+    onChange: () => () => {},
+    demo: true,
+  };
+}
 
 export type WalletOption = {
   name: string;

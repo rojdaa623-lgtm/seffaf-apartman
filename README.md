@@ -57,13 +57,16 @@ anchor/programs/seffaf_apartman/   Solana program (Rust, Anchor 1.2.2)
   tests/                           23 LiteSVM tests
 app/                               Next.js 16 web app
   src/app/page.tsx                 landing page (problem, how it works, security, FAQ)
-  src/components/Dashboard.tsx     live demo (/demo): role switcher, guided steps, proposals, votes, log
+  src/components/Dashboard.tsx     live demo: /demo (connect), /demo/manager, /demo/resident; guided steps, proposals, votes, transactions
   src/lib/sampleReceipt.ts         generates genuine and tampered sample e-Arşiv receipts (real QR codes)
   src/lib/einvoice.ts              e-invoice QR decoding and checks (VKN/TCKN checksum, totals, ETTN reuse)
   src/lib/solana.ts, demo.ts       client, PDAs, one-click demo setup
   src/app/api/receipt/             AI receipt reading (Claude vision, structured output)
   src/app/api/receipts/            off-chain receipt store (Neon Postgres)
-  src/app/api/fund/                devnet sponsor wallet for demo accounts
+  src/app/api/fund/                devnet sponsor wallet: funds the demo manager's rent at setup
+  src/app/api/sponsor/             gasless transactions: the sponsor co-signs as fee payer (strict allow-list)
+  src/lib/wallets.ts, sponsor.ts   wallet detection (Wallet Standard), demo accounts, fee-sponsored sending
+  src/lib/history.ts               completed vault transactions (date, amount) read from the chain
 scripts/dev.sh                     local validator (program preloaded) + dev server
 .devcontainer/, docker-compose.yml reproducible toolchain (Rust, Solana, Anchor, Node)
 ```
@@ -210,7 +213,7 @@ Environment variables (see `.env.example`):
 |---|---|
 | `NEXT_PUBLIC_SOLANA_RPC_URL` | `http://localhost:8899` or `https://api.devnet.solana.com` |
 | `ANTHROPIC_API_KEY`, `AI_MODEL` | receipt reading (optional — manual entry otherwise) |
-| `SPONSOR_SECRET_KEY` | devnet-only wallet that funds demo accounts with SOL |
+| `SPONSOR_SECRET_KEY` | devnet-only wallet that pays every network fee and the demo manager's rent |
 | `DATABASE_URL` | Neon Postgres for receipt files and AI readings (optional; falls back to browser storage) |
 
 ## Demo flow (≈3 min)
@@ -219,9 +222,11 @@ Environment variables (see `.env.example`):
 2. **Attack:** the manager tries to add a 6th flat and to withdraw from the vault directly — both rejected by the program.
 3. Click **Use a sample receipt** (or upload a photo) → AI reads the Turkish receipt (*"Asansör Bakım Ltd. Şti., ₺1,440 incl. VAT"*), fills the form in English and flags anything odd.
 4. 2/5 approvals: nothing moves. 3/5: payment goes to the vendor automatically.
-5. Open the paid proposal under **Completed** with the (i) button: outcome, vote totals, dates, amount, payee and the verified receipt. Everything is also on Solana Explorer for anyone who wants to check the chain directly.
+5. The payment appears under **Completed transactions** with its date and amount, next to every dues payment; each row links to Solana Explorer. Closed proposals open with the (i) button: outcome, vote totals, dates, payee and the verified receipt.
 
-Switch roles (Manager, Flat 1–5, Auditor) from the top bar to see each perspective. A step-by-step guide at the top of the demo always shows what to do next, and every resident's browser downloads each receipt file and re-hashes it against the on-chain fingerprint before they vote. The resident-facing app deliberately hides blockchain details (no wallet addresses, explorer links or network names): residents see a simple dues app, while everything stays verifiable on-chain.
+**Roles come from the connected wallet.** Press **Connect** and pick a demo account (Manager, Flat 1–5) or your own wallet. The app reads the building on-chain: if the address is the `Apartment.manager` it opens **/demo/manager** (add invoices, pay approved proposals, withdraw, the cheating tests); if it owns a `Flat` it opens **/demo/resident** (pay monthly dues, approve or reject, see the flat's total). Each page shows only what that role may do, and the program enforces the same split on-chain. Any other address sees only the public totals. A step-by-step guide shows what to do next, and every resident's browser downloads each receipt file and re-hashes it against the on-chain fingerprint before they vote.
+
+**No fees for users.** Every action is a gasless transaction: the browser sets the sponsor as fee payer, the user signs in their wallet, and `/api/sponsor` adds the sponsor's signature. The sponsor only co-signs transactions that call the program's resident/manager actions (plus token, associated-token and compute-budget instructions), never with its address inside an instruction. The program makes a voter pay the rent of their vote record, so a vote transaction starts with a refund of exactly that rent from the sponsor; the wallet's balance does not change.
 
 ---
 
@@ -247,12 +252,12 @@ What a resident has to trust, and what they can check for themselves.
 | **AI reading** is produced and stored by our server under the file's hash | A compromised server could misreport what the AI saw | Residents can always open the verified receipt themselves; the AI only advises |
 | **Duplicate receipts** are blocked in the UI (hash, ETTN, printed number/date/total) | A manager using another client could reuse a receipt; voters still see the warning | Enforce in the program with a receipt PDA seeded by the hash / ETTN (needs a redeploy) |
 | **tTRY test token**: the demo manager is its mint authority | Only for the demo; minting doesn't touch the vault | No token in production: lira stays in a bank, payments via open banking (see *Money* below) |
-| **Demo wallets** live in the browser and are funded by a sponsor wallet | Demo convenience only | Embedded wallets (phone login) per resident |
+| **Demo accounts** live in the browser; the sponsor wallet pays fees and the manager's rent | Demo convenience only | Embedded wallets (phone login) per resident |
 | **Invoice authenticity** is checked offline (QR consistency) | A perfectly forged QR would pass | Fetch the invoice from e-invoice integrator APIs by ETTN (see below) |
 
 ### Voting with your own wallet
 
-The demo has a **Connect** button in the top-right, like Uniswap: it auto-detects the Solana wallets installed in the browser (Wallet Standard, with a fallback for legacy injected providers; no extra packages) and, once connected, shows `Flat N · abcd…wxyz` if that wallet owns a flat in the building, switching to that flat automatically. Only the connected visitor's own address is shown. When setting up the demo you can use the connected wallet (or paste any address) as flat 6. The building is then created with **6 flats** and flat 6 is registered to that address, before setup is locked; flats can never be added afterwards, which is exactly what the *fake flat* test checks. The app holds no key for flat 6: voting as flat 6 asks your wallet to sign `cast_vote`, and the program accepts the vote only if the signer is the flat's registered owner. Without your wallet's signature, flat 6 cannot vote. The sponsor sends the address a little devnet SOL for the vote fees, and the manager pays flat 6's demo dues on its behalf.
+The **Connect** button in the top-right works like Uniswap's: it auto-detects the Solana wallets installed in the browser (Wallet Standard, with a fallback for legacy injected providers; no extra packages) and, once connected, shows `Flat N · abcd…wxyz` if that wallet owns a flat in the building and opens the Resident page. Only the connected visitor's own address is shown. When setting up the demo you can use the connected wallet (or paste any address) as flat 6. The building is then created with **6 flats** and flat 6 is registered to that address, before setup is locked; flats can never be added afterwards, which is exactly what the *fake flat* test checks. The app holds no key for flat 6: voting as flat 6 asks your wallet to sign `cast_vote`, and the program accepts the vote only if the signer is the flat's registered owner. Without your wallet's signature, flat 6 cannot vote. Your wallet needs no SOL: the sponsor pays the fees (see above), and at setup the manager pays flat 6's first dues on its behalf.
 
 ### Vote privacy and when a vote is decided
 
@@ -283,7 +288,7 @@ The on-chain `receipt_hash` field already fits this: today it holds the SHA-256 
 |---|---|---|
 | Currency | Devnet test token **tTRY** (2 decimals, worthless) | Lira stays in the building's bank account; Solana is the tamper-proof record of votes and approved payments; payments are made through open banking |
 | Wallets | Generated demo keypairs | Embedded wallets (Privy / Web3Auth), Solana Mobile |
-| Fees | Sponsor wallet | Fee payer / gasless |
+| Fees | Gasless: sponsor wallet as fee payer, allow-listed co-signing | Per-building fee budget, paid from the dues |
 | Receipt authenticity | Hash + offline e-Arşiv QR checks + AI warnings | Invoice fetched from e-invoice integrator APIs by ETTN; no uploads |
 | Bank side | Not connected (devnet token) | Open banking APIs confirm balances and transfers at the source |
 | Suppliers | Fixed demo registry with tax ids | **Propose a new supplier** by vote: name, VKN and wallet go into an on-chain registry once a majority approves |

@@ -1,8 +1,14 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createTransferInstruction } from "@solana/spl-token";
+import {
+  createAssociatedTokenAccountIdempotentInstruction,
+  createMintToInstruction,
+  createTransferInstruction,
+  getAssociatedTokenAddressSync,
+} from "@solana/spl-token";
 
 import {
   BN,
@@ -12,12 +18,12 @@ import {
   Transaction,
   connection,
   explainError,
+  explorerTx,
   formatTry,
   getOrCreateAssociatedTokenAccount,
   KURUS,
   pda,
   programFor,
-  programForWallet,
   sendAndConfirmTransaction,
   short,
   tokenBalance,
@@ -25,7 +31,7 @@ import {
 import {
   APARTMENT_TAX_ID,
   Demo,
-  FLAT_COUNT,
+  MONTHLY_DUES,
   MONTHLY_REIMBURSEMENT_LIMIT,
   SUPPLIER_CATEGORIES,
   SUPPLIER_TAX_IDS,
@@ -37,7 +43,9 @@ import {
 } from "@/lib/demo";
 import Logo from "./Logo";
 import WalletButton from "./WalletButton";
-import type { ConnectedWallet } from "@/lib/wallets";
+import { ConnectedWallet, demoWallet, rememberWallet, shortAddress } from "@/lib/wallets";
+import { sendSponsored, voteRentRefund } from "@/lib/sponsor";
+import { VaultTx, fetchVaultHistory } from "@/lib/history";
 import { makeSampleReceipt } from "@/lib/sampleReceipt";
 import {
   Check,
@@ -69,7 +77,10 @@ import {
 // Types
 // ---------------------------------------------------------------------------
 
-type Role = "manager" | "observer" | number; // number = flat no
+/** What the connected account is in this building. A number = the flat it owns. */
+type Role = "manager" | "visitor" | number;
+
+type View = "home" | "manager" | "resident";
 
 type LogEntry = { time: string; msg: string; sig?: string; kind: "ok" | "err" | "info" };
 
@@ -91,7 +102,7 @@ type ProposalView = {
   no: number;
   deadline: number;
   status: "active" | "executed" | "cancelled";
-  myVote: boolean | null; // null = has not voted
+  myVote: boolean | null; // null = has not voted (or the viewer has no flat)
 };
 
 /** A receipt file checked in this browser against the hash stored on-chain. */
@@ -150,24 +161,41 @@ type ChainState = {
   fetchedAt: number;
 };
 
+const fmtDate = (sec: number) => new Date(sec * 1000).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+
+function roleLabel(role: Role | null): string | null {
+  if (role === "manager") return "Manager";
+  if (typeof role === "number") return `Flat ${role}`;
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Main component
 // ---------------------------------------------------------------------------
 
 export default function Dashboard() {
+  const pathname = usePathname();
+  const router = useRouter();
+  const view: View = pathname.startsWith("/demo/manager")
+    ? "manager"
+    : pathname.startsWith("/demo/resident")
+      ? "resident"
+      : "home";
+
   // The component only runs in the browser (ssr: false), so localStorage can be read up front.
   const [demo, setDemo] = useState<Demo | null>(() => loadDemo());
-  const [role, setRole] = useState<Role>("manager");
   const [state, setState] = useState<ChainState | null>(null);
+  const [history, setHistory] = useState<VaultTx[] | null>(null);
   const [netError, setNetError] = useState<string | null>(null);
   const [notice, setNotice] = useState<LogEntry | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  // The visitor's own browser wallet (Phantom, Solflare, …), if connected. Never holds a key here.
+  // The connected account: the visitor's own wallet (Phantom, …) or one of the demo accounts.
   const [wallet, setWallet] = useState<ConnectedWallet | null>(null);
+  const walletRef = useRef<ConnectedWallet | null>(null);
   const [pickerRequest, setPickerRequest] = useState(0);
   const [pickerHint, setPickerHint] = useState<string | null>(null);
-  const autoRoleFor = useRef<string | null>(null);
   const onWalletChange = useCallback((w: ConnectedWallet | null) => {
+    walletRef.current = w;
     setWallet(w);
     setPickerHint(null);
   }, []);
@@ -184,12 +212,26 @@ export default function Dashboard() {
     setNotice({ time, msg, sig, kind });
   }, []);
 
-  const roleKeypair: Keypair | null = useMemo(() => {
-    if (!demo) return null;
-    if (role === "manager") return demo.manager;
-    if (role === "observer") return null;
-    return demo.residents[role - 1] ?? null; // the wallet-owned flat has no key in this app
-  }, [demo, role]);
+  // Successful results disappear by themselves; errors stay until closed.
+  useEffect(() => {
+    if (!notice || notice.kind === "err") return;
+    const t = setTimeout(() => setNotice(null), 6000);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  // The demo accounts held in this browser, offered in the Connect picker like wallets.
+  const demoAccounts = useMemo(
+    () => (demo ? [demoWallet(demo.manager, "Manager"), ...demo.residents.map((r, i) => demoWallet(r, `Flat ${i + 1}`))] : []),
+    [demo],
+  );
+
+  // Role of the connected account, detected from the chain: the building's manager, a flat owner, or neither.
+  const role: Role | null =
+    !wallet || !state
+      ? null
+      : wallet.publicKey.equals(state.manager)
+        ? "manager"
+        : (state.flats.find((f) => f.owner.equals(wallet.publicKey))?.no ?? "visitor");
 
   // Read the current state from the chain
   const refresh = useCallback(async () => {
@@ -209,11 +251,10 @@ export default function Dashboard() {
       const propPdas = Array.from({ length: count }, (_, i) => pda.proposal(demo.apartment, i));
       const propAccs = count ? await p.account.proposal.fetchMultiple(propPdas) : [];
 
-      const myFlat = typeof role === "number" ? role : null;
+      const me = walletRef.current?.publicKey;
+      const myFlat = me ? flats.find((f) => f.owner.equals(me))?.no : undefined;
       const voteAccs =
-        myFlat && count
-          ? await p.account.voteRecord.fetchMultiple(propPdas.map((pp) => pda.vote(pp, myFlat)))
-          : [];
+        myFlat && count ? await p.account.voteRecord.fetchMultiple(propPdas.map((pp) => pda.vote(pp, myFlat))) : [];
 
       const proposals: ProposalView[] = propAccs
         .map((acc, i) => {
@@ -266,6 +307,11 @@ export default function Dashboard() {
       });
       setNetError(null);
 
+      // Completed transactions of the vault (only new ones are fetched).
+      fetchVaultHistory(demo.vault)
+        .then(setHistory)
+        .catch(() => {});
+
       // Fetch receipt previews this browser doesn't have from the server.
       const toAsk = proposals
         .map((pp) => pp.receiptHash)
@@ -283,9 +329,10 @@ export default function Dashboard() {
         setNetError("Could not reach the network. Retrying…");
       }
     }
-  }, [demo, role]);
+  }, [demo]);
 
-  // Poll the chain regularly (first read immediately).
+  // Poll the chain regularly (first read immediately, and again when the account changes).
+  const walletKey = wallet?.publicKey.toBase58() ?? "";
   useEffect(() => {
     if (!demo) return;
     const first = setTimeout(refresh, 0);
@@ -294,19 +341,14 @@ export default function Dashboard() {
       clearTimeout(first);
       clearInterval(t);
     };
-  }, [demo, refresh]);
+  }, [demo, refresh, walletKey]);
 
-  // When a connected wallet turns out to own a flat, act as that flat (once per wallet).
+  // Open the page that matches the connected account's role.
   useEffect(() => {
-    if (!wallet || !state) return;
-    const key = wallet.publicKey.toBase58();
-    if (autoRoleFor.current === key) return;
-    const no = state.flats.find((f) => f.owner.equals(wallet.publicKey))?.no;
-    if (no === undefined) return;
-    autoRoleFor.current = key;
-    const t = setTimeout(() => setRole(no), 0);
-    return () => clearTimeout(t);
-  }, [wallet, state]);
+    if (role === "manager" && view !== "manager") router.replace("/demo/manager");
+    else if (typeof role === "number" && view !== "resident") router.replace("/demo/resident");
+    else if (!wallet && view !== "home") router.replace("/demo");
+  }, [role, view, wallet, router]);
 
   // Verify every payment proposal's receipt file in this browser (re-try missing ones now and then).
   useEffect(() => {
@@ -327,7 +369,7 @@ export default function Dashboard() {
     }
   }, [state]);
 
-  // Action runner: busy state + log + readable error
+  // Action runner: busy state + notice + readable error
   const run = useCallback(
     async (label: string, fn: () => Promise<string | void>, okMsg: string) => {
       setBusy(label);
@@ -346,8 +388,22 @@ export default function Dashboard() {
     [log, refresh],
   );
 
+  /** Connects the given account (used by the guide's "Connect as …" buttons). */
+  const connectAs = useCallback(
+    (w: ConnectedWallet) => {
+      rememberWallet(w.name);
+      onWalletChange(w);
+    },
+    [onWalletChange],
+  );
+
+  const openPicker = useCallback((hint: string | null) => {
+    setPickerHint(hint);
+    setPickerRequest((n) => n + 1);
+  }, []);
+
   // -------------------------------------------------------------------------
-  // Actions
+  // Actions. Every one is signed by the connected account; the sponsor pays the network fee.
   // -------------------------------------------------------------------------
 
   async function handleSetup(walletAddress?: PublicKey) {
@@ -355,7 +411,7 @@ export default function Dashboard() {
     try {
       const d = await setupDemo((msg, sig) => log(msg, sig ? "ok" : "info", sig), walletAddress);
       setDemo(d);
-      setRole("manager");
+      log("Demo ready. Connect as the Manager or a flat to continue.", "ok");
     } catch (e) {
       log(`Setup failed: ${explainError(e)}`, "err");
     } finally {
@@ -364,11 +420,16 @@ export default function Dashboard() {
   }
 
   function handleReset() {
-    if (!confirm("Reset the demo? The demo wallets stored in this browser will be deleted.")) return;
+    if (!confirm("Reset the demo? The demo accounts stored in this browser will be deleted.")) return;
     clearDemo();
     clearReceipts();
+    if (wallet?.demo) {
+      rememberWallet(null);
+      onWalletChange(null);
+    }
     setDemo(null);
     setState(null);
+    setHistory(null);
     setReceipts({});
     verifiedRef.current = {};
     setVerified({});
@@ -376,83 +437,96 @@ export default function Dashboard() {
   }
 
   async function vote(p: ProposalView, approve: boolean) {
-    if (!demo || typeof role !== "number") return;
-    if (!demo.residents[role - 1]) {
-      // This flat has no key in the app: it belongs to the visitor's own wallet, which must sign.
-      const flatNo = role;
-      const owner = state?.flats.find((f) => f.no === flatNo)?.owner ?? demo.walletFlat?.owner;
-      if (!wallet) {
-        setPickerHint(`Connect the wallet that owns flat ${flatNo} to vote.`);
-        setPickerRequest((n) => n + 1);
-        return;
-      }
-      if (!owner || !wallet.publicKey.equals(owner)) {
-        log(`The connected wallet is not the registered owner of flat ${flatNo}. Switch accounts in your wallet.`, "err");
-        return;
-      }
-      const w = wallet;
-      await run(
-        "Waiting for your wallet",
-        () =>
-          programForWallet(w)
-            .methods.castVote(approve)
-            .accountsPartial({
-              voter: w.publicKey,
-              apartment: demo.apartment,
-              proposal: p.address,
-              flat: pda.flat(demo.apartment, flatNo),
-              voteRecord: pda.vote(p.address, flatNo),
-            })
-            .rpc(),
-        `Flat ${flatNo} voted ${approve ? "YES" : "NO"} on proposal #${p.id}, signed in your wallet.`,
-      );
-      return;
-    }
-    const kp = demo.residents[role - 1];
+    if (!demo || !wallet || typeof role !== "number") return;
+    const w = wallet;
+    const flatNo = role;
     await run(
-      "Vote",
-      () =>
-        programFor(kp)
+      w.demo ? "Vote" : "Waiting for your wallet",
+      async () => {
+        const ix = await programFor(demo.manager)
           .methods.castVote(approve)
           .accountsPartial({
-            voter: kp.publicKey,
+            voter: w.publicKey,
             apartment: demo.apartment,
             proposal: p.address,
-            flat: pda.flat(demo.apartment, role),
-            voteRecord: pda.vote(p.address, role),
+            flat: pda.flat(demo.apartment, flatNo),
+            voteRecord: pda.vote(p.address, flatNo),
           })
-          .rpc(),
-      `Flat ${role} voted ${approve ? "YES" : "NO"} on proposal #${p.id}.`,
+          .instruction();
+        return sendSponsored([...(await voteRentRefund(w.publicKey)), ix], w);
+      },
+      `Flat ${flatNo} voted ${approve ? "YES" : "NO"} on proposal #${p.id}${w.demo ? "" : ", signed in your wallet"}.`,
+    );
+  }
+
+  async function payDues() {
+    if (!demo || !wallet || typeof role !== "number") return;
+    const w = wallet;
+    const flatNo = role;
+    await run(
+      w.demo ? "Paying dues" : "Waiting for your wallet",
+      async () => {
+        // Demo only: the test lira for this payment is created on the spot (the manager's demo
+        // account is the token's issuer). In production the money comes from the resident's bank.
+        const ata = getAssociatedTokenAddressSync(demo.mint, w.publicKey);
+        const m = demo.manager.publicKey;
+        const ix = await programFor(demo.manager)
+          .methods.payDues(new BN(MONTHLY_DUES))
+          .accountsPartial({
+            payer: w.publicKey,
+            apartment: demo.apartment,
+            flat: pda.flat(demo.apartment, flatNo),
+            mint: demo.mint,
+            payerToken: ata,
+            vault: demo.vault,
+            tokenProgram: TOKEN_PROGRAM_ID,
+          })
+          .instruction();
+        return sendSponsored(
+          [
+            createAssociatedTokenAccountIdempotentInstruction(m, ata, w.publicKey, demo.mint),
+            createMintToInstruction(demo.mint, ata, m, MONTHLY_DUES),
+            ix,
+          ],
+          w,
+          [demo.manager],
+        );
+      },
+      `Flat ${flatNo} paid ${formatTry(MONTHLY_DUES)} into the vault.`,
     );
   }
 
   async function execute(p: ProposalView) {
-    if (!demo || !roleKeypair || !state) return;
-    const kp = roleKeypair;
+    if (!demo || !wallet || role !== "manager" || !state) return;
+    const w = wallet;
     await run(
-      "Execute",
+      "Paying",
       async () => {
-        const prog = programFor(kp);
+        const prog = programFor(demo.manager);
         if (p.kind.type === "payment") {
-          const ata = await getOrCreateAssociatedTokenAccount(connection, kp, demo.mint, p.kind.recipient);
-          return prog.methods
+          const ata = getAssociatedTokenAddressSync(demo.mint, p.kind.recipient);
+          const ix = await prog.methods
             .executeProposal()
             .accountsPartial({
-              executor: kp.publicKey,
+              executor: w.publicKey,
               apartment: demo.apartment,
               proposal: p.address,
               vault: demo.vault,
               mint: demo.mint,
-              recipientToken: ata.address,
+              recipientToken: ata,
               targetFlat: null,
               tokenProgram: TOKEN_PROGRAM_ID,
             })
-            .rpc();
+            .instruction();
+          return sendSponsored(
+            [createAssociatedTokenAccountIdempotentInstruction(w.publicKey, ata, p.kind.recipient, demo.mint), ix],
+            w,
+          );
         }
-        return prog.methods
+        const ix = await prog.methods
           .executeProposal()
           .accountsPartial({
-            executor: kp.publicKey,
+            executor: w.publicKey,
             apartment: demo.apartment,
             proposal: p.address,
             vault: null,
@@ -461,25 +535,28 @@ export default function Dashboard() {
             targetFlat: p.kind.type === "changeWallet" ? pda.flat(demo.apartment, p.kind.flatNo) : null,
             tokenProgram: null,
           })
-          .rpc();
+          .instruction();
+        return sendSponsored([ix], w);
       },
       p.kind.type === "payment"
-        ? `Proposal #${p.id} executed: ${formatTry(p.kind.amount)} paid out of the vault.`
+        ? `Proposal #${p.id} paid: ${formatTry(p.kind.amount)} sent from the vault to the supplier.`
         : `Proposal #${p.id} executed.`,
     );
   }
 
   async function cancel(p: ProposalView) {
-    if (!demo || !roleKeypair) return;
-    const kp = roleKeypair;
+    if (!demo || !wallet || role !== "manager") return;
+    const w = wallet;
     await run(
       "Withdraw",
-      () =>
-        programFor(kp)
+      async () => {
+        const ix = await programFor(demo.manager)
           .methods.cancelProposal()
-          .accountsPartial({ caller: kp.publicKey, apartment: demo.apartment, proposal: p.address })
-          .rpc(),
-      `Proposal #${p.id} closed.`,
+          .accountsPartial({ caller: w.publicKey, apartment: demo.apartment, proposal: p.address })
+          .instruction();
+        return sendSponsored([ix], w);
+      },
+      `Proposal #${p.id} withdrawn.`,
     );
   }
 
@@ -490,31 +567,33 @@ export default function Dashboard() {
     description: string;
     stored: { original: string; info?: ReceiptInfo };
   }) {
-    if (!demo) return false;
+    if (!demo || !wallet || role !== "manager") return false;
+    const w = wallet;
     // Store the receipt file first, so voters can fetch and verify it as soon as the proposal exists.
     await saveReceipt(toHex(args.hash), args.stored);
-    const kp = demo.manager;
-    const prog = programFor(kp);
+    const prog = programFor(demo.manager);
     const apt = await prog.account.apartment.fetch(demo.apartment);
     const id = Number(apt.proposalCount.toString());
     const ok = await run(
-      "Proposal",
-      () =>
-        prog.methods
+      "Adding the invoice",
+      async () => {
+        const ix = await prog.methods
           .createProposal(
             { payment: { recipient: args.recipient, amount: new BN(args.amountKurus) } },
             Array.from(args.hash),
             args.description,
           )
           .accountsPartial({
-            proposer: kp.publicKey,
+            proposer: w.publicKey,
             apartment: demo.apartment,
             proposal: pda.proposal(demo.apartment, id),
             vault: demo.vault,
             proposerFlat: null,
           })
-          .rpc(),
-      `Payment proposal #${id} opened: ${formatTry(args.amountKurus)}. Now switch to the flats and vote.`,
+          .instruction();
+        return sendSponsored([ix], w);
+      },
+      `Invoice added as payment proposal #${id}: ${formatTry(args.amountKurus)}. The flats can now vote.`,
     );
     if (ok) setReceipts(loadReceipts());
     return ok;
@@ -580,9 +659,6 @@ export default function Dashboard() {
     if (key && contentFirstUse[key] === undefined) contentFirstUse[key] = p.id;
   }
 
-  // The flat (if any) whose on-chain owner is the connected wallet.
-  const walletFlatNo = wallet && state ? state.flats.find((f) => f.owner.equals(wallet.publicKey))?.no : undefined;
-
   const supplierName = (pk: PublicKey) => {
     if (!demo) return short(pk);
     if (pk.equals(demo.manager.publicKey)) return REIMBURSEMENT_LABEL;
@@ -590,19 +666,21 @@ export default function Dashboard() {
     return s ? s.name : short(pk);
   };
 
+  const ready = demo && state;
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    // translate="no": browser auto-translation rewrites text nodes React manages and crashes the app.
+    <div className="min-h-screen bg-slate-50 text-slate-900" translate="no">
       <Header
         demo={demo}
-        role={role}
-        setRole={setRole}
+        view={view}
         onReset={handleReset}
-        walletFlatNo={walletFlatNo}
         walletSlot={
           <WalletButton
             wallet={wallet}
             onChange={onWalletChange}
-            flatLabel={walletFlatNo !== undefined ? `Flat ${walletFlatNo}` : null}
+            demoAccounts={demoAccounts}
+            roleLabel={roleLabel(role)}
             openRequest={pickerRequest}
             hint={pickerHint}
           />
@@ -611,70 +689,74 @@ export default function Dashboard() {
 
       <main className="mx-auto max-w-5xl px-4 py-6 pb-24">
         <div className="min-w-0 space-y-6">
-          {!demo && <SetupCard onSetup={handleSetup} busy={busy} connected={wallet?.publicKey ?? null} />}
+          {!demo && <SetupCard onSetup={handleSetup} busy={busy} connected={wallet && !wallet.demo ? wallet.publicKey : null} />}
 
           {demo && netError && (
-            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-              {netError}
-            </div>
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">{netError}</div>
           )}
 
           {demo && !state && !netError && (
-            <p className="rounded-xl border border-slate-200 bg-white p-6 text-slate-500">
-              Loading the building…
-            </p>
+            <p className="rounded-xl border border-slate-200 bg-white p-6 text-slate-500">Loading the building…</p>
           )}
 
-          {demo && state && (
+          {/* Nobody (or a stranger) connected: choose who you are. */}
+          {ready && (!wallet || role === "visitor") && (
             <>
-              <GuideCard state={state} role={role} setRole={setRole} />
-
-              <Overview state={state} />
-
-              {role === "manager" && (
-                <NewPaymentCard
-                  demo={demo}
-                  vault={state.vault}
-                  proposals={state.proposals}
-                  ettnFirstUse={ettnFirstUse}
-                  contentFirstUse={contentFirstUse}
-                  busy={busy}
-                  onCreate={createPayment}
-                />
-              )}
-
-              <ProposalsList
+              <ConnectCard
                 state={state}
-                role={role}
-                roleKeypair={roleKeypair}
-                receipts={receipts}
-                verified={verified}
+                demo={demo}
+                wallet={wallet}
+                demoAccounts={demoAccounts}
+                onConnect={connectAs}
+                onOpenPicker={() => openPicker(null)}
+              />
+              <Overview state={state} />
+              <TransactionsCard history={history} state={state} demo={demo} supplierName={supplierName} />
+            </>
+          )}
+
+          {/* A page for a role the connected account doesn't have. */}
+          {ready && wallet && role !== "visitor" && role !== null && view !== "home" &&
+            ((view === "manager" && role !== "manager") || (view === "resident" && typeof role !== "number")) && (
+              <p className="rounded-xl border border-slate-200 bg-white p-6 text-slate-500">Opening your page…</p>
+            )}
+
+          {ready && role === "manager" && view === "manager" && (
+            <>
+              <GuideCard state={state} role={role} demoAccounts={demoAccounts} onConnect={connectAs} />
+              <Overview state={state} />
+              <NewPaymentCard
+                demo={demo}
+                vault={state.vault}
+                proposals={state.proposals}
                 ettnFirstUse={ettnFirstUse}
                 contentFirstUse={contentFirstUse}
                 busy={busy}
-                walletFlatNo={walletFlatNo ?? demo.walletFlat?.flatNo}
-                supplierName={supplierName}
-                onVote={vote}
-                onExecute={execute}
-                onCancel={cancel}
+                onCreate={createPayment}
               />
+              <ProposalsList mode="manager" state={state} receipts={receipts} verified={verified} ettnFirstUse={ettnFirstUse} contentFirstUse={contentFirstUse} busy={busy} supplierName={supplierName} onVote={vote} onExecute={execute} onCancel={cancel} />
+              <TransactionsCard history={history} state={state} demo={demo} supplierName={supplierName} />
+              <AttackCard
+                busy={busy}
+                fakeFlatNo={flatCount(demo) + 1}
+                onWithdraw={attackWithdraw}
+                onFakeFlat={attackFakeFlat}
+              />
+            </>
+          )}
 
-              {role === "manager" ? (
-                <AttackCard
-                  busy={busy}
-                  fakeFlatNo={flatCount(demo) + 1}
-                  onWithdraw={attackWithdraw}
-                  onFakeFlat={attackFakeFlat}
-                />
-              ) : (
-                <p className="text-sm text-slate-500">
-                  Want to see the contract stop a dishonest manager? Switch to{" "}
-                  <button className="font-medium text-emerald-700 underline" onClick={() => setRole("manager")}>
-                    Manager
-                  </button>{" "}
-                  and use the test buttons at the bottom.
-                </p>
-              )}
+          {ready && typeof role === "number" && view === "resident" && wallet && (
+            <>
+              <GuideCard state={state} role={role} demoAccounts={demoAccounts} onConnect={connectAs} />
+              <ResidentCard
+                flat={state.flats.find((f) => f.no === role)!}
+                ownWallet={!wallet.demo}
+                busy={busy}
+                onPay={payDues}
+              />
+              <Overview state={state} />
+              <ProposalsList mode="resident" state={state} receipts={receipts} verified={verified} ettnFirstUse={ettnFirstUse} contentFirstUse={contentFirstUse} busy={busy} supplierName={supplierName} onVote={vote} onExecute={execute} onCancel={cancel} />
+              <TransactionsCard history={history} state={state} demo={demo} supplierName={supplierName} />
             </>
           )}
         </div>
@@ -688,32 +770,12 @@ export default function Dashboard() {
 // Parts
 // ---------------------------------------------------------------------------
 
-function Header(props: {
-  demo: Demo | null;
-  role: Role;
-  setRole: (r: Role) => void;
-  onReset: () => void;
-  walletFlatNo?: number;
-  walletSlot: React.ReactNode;
-}) {
-  const { demo, role, setRole, onReset, walletFlatNo, walletSlot } = props;
-  const roles: { key: Role; label: string; title: string }[] = [
-    { key: "manager", label: "Manager", title: "Proposes payments; cannot spend alone" },
-    ...Array.from({ length: demo ? flatCount(demo) : FLAT_COUNT }, (_, i) => {
-      const isWallet = walletFlatNo === i + 1 || demo?.walletFlat?.flatNo === i + 1;
-      return {
-        key: (i + 1) as Role,
-        label: isWallet ? `Flat ${i + 1} · your wallet` : `Flat ${i + 1}`,
-        title: isWallet
-          ? `Flat ${i + 1} belongs to your own wallet: every vote is signed there`
-          : `Resident of flat ${i + 1}: one vote`,
-      };
-    }),
-    { key: "observer", label: "Auditor", title: "Read-only view, anyone can do this" },
-  ];
+function Header(props: { demo: Demo | null; view: View; onReset: () => void; walletSlot: React.ReactNode }) {
+  const { demo, view, onReset, walletSlot } = props;
+  const page = view === "manager" ? "Manager" : view === "resident" ? "Resident" : null;
   return (
     <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-4">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-4 px-4 py-4">
         <Link href="/" className="flex items-center gap-3" title="Back to the overview">
           <Logo />
           <div>
@@ -721,32 +783,23 @@ function Header(props: {
             <p className="text-xs text-slate-500">Transparent apartment dues</p>
           </div>
         </Link>
-
-        {demo && (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-slate-500">Acting as:</span>
-            <div className="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1" role="tablist">
-              {roles.map((r) => (
-                <button
-                  key={String(r.key)}
-                  role="tab"
-                  aria-selected={role === r.key}
-                  title={r.title}
-                  onClick={() => setRole(r.key)}
-                  className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
-                    role === r.key ? "bg-white text-emerald-800 shadow" : "text-slate-600 hover:text-slate-900"
-                  }`}
-                >
-                  {r.label}
-                </button>
-              ))}
-            </div>
-            <button onClick={onReset} className="ml-2 text-xs text-slate-400 hover:text-red-600">
+        {page && (
+          <span
+            className={`rounded-full px-3 py-1 text-xs font-semibold ${
+              view === "manager" ? "bg-violet-100 text-violet-800" : "bg-emerald-100 text-emerald-800"
+            }`}
+          >
+            {page} page
+          </span>
+        )}
+        <div className="ml-auto flex items-center gap-3">
+          {demo && (
+            <button onClick={onReset} className="text-xs text-slate-400 hover:text-red-600">
               Reset demo
             </button>
-          </div>
-        )}
-        <div className="ml-auto">{walletSlot}</div>
+          )}
+          {walletSlot}
+        </div>
       </div>
     </header>
   );
@@ -783,8 +836,8 @@ function SetupCard({
       <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Live demo</p>
       <h2 className="mt-1 text-2xl font-bold">Set up a demo building</h2>
       <p className="mt-2 max-w-2xl text-slate-600">
-        One click creates a 5-flat building on a public test network. No sign-up needed, and only test money is
-        used.
+        One click creates a 5-flat building on a public test network. No sign-up needed, only test money is used, and
+        the app pays every network fee.
       </p>
       <ol className="mt-5 grid gap-3 sm:grid-cols-2">
         {steps.map(([t, d], i) => (
@@ -803,8 +856,8 @@ function SetupCard({
           Optional: register your own wallet as flat 6
         </label>
         <p className="mt-0.5 text-xs text-slate-500">
-          The building then has 6 flats (4 approvals needed). Flat 6&apos;s votes can only be signed in your wallet
-          (e.g. Phantom set to Devnet); this app never holds its key.
+          The building then has 6 flats (4 approvals needed). Flat 6&apos;s votes and dues can only be signed in your
+          wallet (e.g. Phantom set to Devnet); this app never holds its key, and your wallet pays no fees.
         </p>
         {connected && address.trim() !== connected.toBase58() && (
           <button
@@ -835,57 +888,149 @@ function SetupCard({
   );
 }
 
+/** Shown when no account (or one without a role in the building) is connected. */
+function ConnectCard(props: {
+  state: ChainState;
+  demo: Demo;
+  wallet: ConnectedWallet | null;
+  demoAccounts: ConnectedWallet[];
+  onConnect: (w: ConnectedWallet) => void;
+  onOpenPicker: () => void;
+}) {
+  const { state, demo, wallet, demoAccounts, onConnect, onOpenPicker } = props;
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      {wallet ? (
+        <>
+          <h2 className="text-lg font-bold">This wallet is not part of {state.name}</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            <span className="font-mono">{shortAddress(wallet.publicKey)}</span> is neither the manager nor a flat
+            owner, so it can only see the public totals below. Switch to an account with a role:
+          </p>
+        </>
+      ) : (
+        <>
+          <h2 className="text-lg font-bold">Connect to continue</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            The app checks the connected address on-chain and opens the matching page: the{" "}
+            <b>Manager page</b> (add invoices, pay approved ones) or the <b>Resident page</b> (pay dues, approve or
+            reject payments). Pick a demo account, or connect your own wallet.
+          </p>
+        </>
+      )}
+      <div className="mt-4 flex flex-wrap gap-2">
+        {demoAccounts.map((d) => (
+          <button
+            key={d.name}
+            onClick={() => onConnect(d)}
+            className={`rounded-xl px-4 py-2 text-sm font-semibold ${
+              d.name === "Manager"
+                ? "bg-violet-700 text-white hover:bg-violet-800"
+                : "border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+            }`}
+          >
+            {d.name === "Manager" ? "Manager" : d.name}
+          </button>
+        ))}
+        <button
+          onClick={onOpenPicker}
+          className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+        >
+          {demo.walletFlat ? `Flat ${demo.walletFlat.flatNo}: connect your wallet` : "Connect your own wallet"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** A resident's own flat: what it has paid, and paying this month's dues. */
+function ResidentCard(props: { flat: FlatView; ownWallet: boolean; busy: string | null; onPay: () => void }) {
+  const { flat, ownWallet, busy, onPay } = props;
+  return (
+    <section className="flex flex-wrap items-center gap-4 rounded-2xl border border-emerald-200 bg-white p-6 shadow-sm">
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Your flat</p>
+        <h2 className="text-2xl font-bold">Flat {flat.no}</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Paid so far: <b className="tabular-nums text-slate-900">{formatTry(flat.totalPaid)}</b>
+        </p>
+        <p className="mt-1 text-xs text-slate-500">
+          {ownWallet ? "You approve the payment in your wallet. " : ""}Network fees are paid by the app. Demo: the
+          test lira for the payment is created on the spot; in production it comes from your bank account.
+        </p>
+      </div>
+      <button
+        onClick={onPay}
+        disabled={!!busy}
+        className="rounded-xl bg-emerald-700 px-5 py-3 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+      >
+        Pay monthly dues ({formatTry(MONTHLY_DUES)})
+      </button>
+    </section>
+  );
+}
+
 /** Tells the visitor what to do next, based on what is on-chain right now. */
-function GuideCard({ state, role, setRole }: { state: ChainState; role: Role; setRole: (r: Role) => void }) {
+function GuideCard(props: {
+  state: ChainState;
+  role: Role;
+  demoAccounts: ConnectedWallet[];
+  onConnect: (w: ConnectedWallet) => void;
+}) {
+  const { state, role, demoAccounts, onConnect } = props;
   const active = state.proposals.find((p) => p.status === "active" && p.kind.type === "payment");
   const executed = state.proposals.some((p) => p.status === "executed");
+  const manager = demoAccounts.find((d) => d.name === "Manager");
+  const flats = demoAccounts.filter((d) => d.name !== "Manager");
+
+  const connectButton = (w: ConnectedWallet | undefined, label: string) =>
+    w ? <GuideButton onClick={() => onConnect(w)}>{label}</GuideButton> : null;
 
   let step = 1;
-  let title = "As the Manager, propose a payment with a receipt";
+  let title = "Manager: add an invoice";
   let body: React.ReactNode = (
     <>
-      Click <b>Use a sample receipt</b> below (or upload your own photo), check the amount and open the
-      proposal. The receipt&apos;s fingerprint is recorded with it.
+      Click <b>Use a sample receipt</b> (or upload your own photo), check the amount and add it. It becomes a payment
+      proposal, and the receipt&apos;s fingerprint is recorded with it.
     </>
   );
-  let action: React.ReactNode =
-    role !== "manager" ? <GuideButton onClick={() => setRole("manager")}>Switch to Manager</GuideButton> : null;
+  let action: React.ReactNode = role !== "manager" ? connectButton(manager, "Connect as Manager") : null;
 
   if (active) {
     const passed = active.yes >= state.threshold;
     if (!passed) {
       const need = state.threshold - active.yes;
       step = 2;
-      title = `Vote as the residents: ${need} more approval${need === 1 ? "" : "s"} needed`;
+      title = `Residents: ${need} more approval${need === 1 ? "" : "s"} needed`;
       body = (
         <>
-          Money leaves the vault only when <b>{state.threshold} of {state.totalFlats}</b> flats approve. Switch to
-          a flat, review the receipt and press <b>Approve</b>, then switch to the next flat.
+          Money leaves the vault only when <b>{state.threshold} of {state.totalFlats}</b> flats approve. Connect as a
+          flat, review the receipt and press <b>Approve</b>, then switch to the next flat.
         </>
       );
-      const nextFlat = typeof role === "number" ? (role % state.totalFlats) + 1 : 1;
-      action = <GuideButton onClick={() => setRole(nextFlat)}>Switch to Flat {nextFlat}</GuideButton>;
+      const next = typeof role === "number" ? flats[role % flats.length] : flats[0];
+      action = connectButton(next, `Connect as ${next?.name ?? "a flat"}`);
     } else {
       step = 3;
-      title = "Majority reached: execute the payment";
+      title = "Majority reached: the manager pays";
       body = (
         <>
-          Anyone with a role can press <b>Pay now</b>. The program checks the votes again and sends the
-          money directly to the supplier, never to the manager.
+          On the Manager page, press <b>Pay now</b>. The program checks the votes again and sends the money directly
+          to the supplier, never to the manager.
         </>
       );
-      action = role === "observer" ? <GuideButton onClick={() => setRole("manager")}>Switch to Manager</GuideButton> : null;
+      action = role !== "manager" ? connectButton(manager, "Connect as Manager") : null;
     }
   } else if (executed) {
     step = 4;
-    title = "Done. Check the details, or try to cheat";
+    title = "Done. Check the transactions, or try to cheat";
     body = (
       <>
-        Open a proposal under <b>Completed</b> with the (i) button, or as the Manager try the test buttons at the
-        bottom: the rules reject them.
+        Every payment is listed under <b>Completed transactions</b> with its date and amount. On the Manager page, the
+        test buttons at the bottom try to cheat: the rules reject them.
       </>
     );
-    action = role !== "manager" ? <GuideButton onClick={() => setRole("manager")}>Try the attacks</GuideButton> : null;
+    action = role !== "manager" ? connectButton(manager, "Connect as Manager") : null;
   }
 
   return (
@@ -913,6 +1058,73 @@ function GuideButton({ onClick, children }: { onClick: () => void; children: Rea
     >
       {children} →
     </button>
+  );
+}
+
+/** Completed transactions of the vault, read from the chain: date, what it was, and the amount. */
+function TransactionsCard(props: {
+  history: VaultTx[] | null;
+  state: ChainState;
+  demo: Demo;
+  supplierName: (pk: PublicKey) => string;
+}) {
+  const { history, state, demo, supplierName } = props;
+  const flatByPda = new Map(state.flats.map((f) => [pda.flat(demo.apartment, f.no).toBase58(), f.no]));
+  const proposalByPda = new Map(state.proposals.map((p) => [p.address.toBase58(), p]));
+  const rows = (history ?? []).map((t) => {
+    const flatNo = t.accounts.map((a) => flatByPda.get(a)).find((n) => n !== undefined);
+    const proposal = t.accounts.map((a) => proposalByPda.get(a)).find((p) => p !== undefined);
+    const what =
+      t.delta > 0
+        ? flatNo !== undefined
+          ? `Dues from flat ${flatNo}`
+          : "Money in"
+        : proposal && proposal.kind.type === "payment"
+          ? `Payment #${proposal.id} to ${supplierName(proposal.kind.recipient)}`
+          : "Payment";
+    return { t, what, detail: t.delta < 0 ? proposal?.description : undefined };
+  });
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      <h2 className="text-lg font-bold">Completed transactions</h2>
+      <p className="text-sm text-slate-500">Every payment into and out of the shared vault, read directly from the chain.</p>
+      {history === null && <p className="mt-3 text-sm text-slate-500">Loading…</p>}
+      {history && rows.length === 0 && <p className="mt-3 text-sm text-slate-500">No transactions yet.</p>}
+      {rows.length > 0 && (
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
+                <th className="py-2 pr-4 font-semibold">Date</th>
+                <th className="py-2 pr-4 font-semibold">Transaction</th>
+                <th className="py-2 text-right font-semibold">Amount</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {rows.map(({ t, what, detail }) => (
+                <tr key={t.signature}>
+                  <td className="whitespace-nowrap py-2 pr-4 text-slate-600">{t.time ? fmtDate(t.time) : "-"}</td>
+                  <td className="py-2 pr-4">
+                    <span className="font-medium">{what}</span>
+                    {detail && <span className="block text-xs text-slate-500">{detail}</span>}
+                  </td>
+                  <td
+                    className={`whitespace-nowrap py-2 text-right font-semibold tabular-nums ${
+                      t.delta > 0 ? "text-emerald-700" : "text-slate-900"
+                    }`}
+                  >
+                    <a href={explorerTx(t.signature)} target="_blank" rel="noreferrer" title="Check it on the block explorer">
+                      {t.delta > 0 ? "+" : "−"}
+                      {formatTry(Math.abs(t.delta))}
+                    </a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -1121,7 +1333,7 @@ function NewPaymentCard(props: {
     <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold">New payment proposal</h2>
+          <h2 className="text-lg font-bold">Add an invoice</h2>
           <p className="text-sm text-slate-500">
             Attach the receipt. Its fingerprint (SHA-256) is recorded with the proposal, so it can&apos;t be swapped
             later.
@@ -1255,7 +1467,7 @@ function NewPaymentCard(props: {
             disabled={!!busy || !hash || !amountKurus || tooMuch || descBytes > 200 || duplicate || contentUsedIn !== undefined || blockedReasons.length > 0}
             className="rounded-xl bg-emerald-700 px-5 py-2.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
           >
-            Open proposal for voting
+            Add invoice and open the vote
           </button>
           {!hash && <p className="text-xs text-slate-400">A receipt is required to open a payment proposal.</p>}
           {blockedReasons.length > 0 && (
@@ -1343,14 +1555,13 @@ type Analysis = {
 
 function ProposalsList(props: {
   state: ChainState;
-  role: Role;
-  roleKeypair: Keypair | null;
+  /** Manager: pays approved proposals and withdraws its own. Resident: votes. */
+  mode: "manager" | "resident";
   receipts: Record<string, StoredReceipt>;
   verified: Record<string, VerifiedReceipt>;
   ettnFirstUse: Record<string, number>;
   contentFirstUse: Record<string, number>;
   busy: string | null;
-  walletFlatNo?: number;
   supplierName: (pk: PublicKey) => string;
   onVote: (p: ProposalView, approve: boolean) => void;
   onExecute: (p: ProposalView) => void;
@@ -1358,14 +1569,12 @@ function ProposalsList(props: {
 }) {
   const {
     state,
-    role,
-    roleKeypair,
+    mode,
     receipts,
     verified,
     ettnFirstUse,
     contentFirstUse,
     busy,
-    walletFlatNo,
     supplierName,
     onVote,
     onExecute,
@@ -1503,13 +1712,15 @@ function ProposalsList(props: {
         <h2 className="text-lg font-bold">Open for voting</h2>
         {open.length === 0 && (
           <p className="mt-2 text-sm text-slate-500">
-            Nothing to vote on right now. As the Manager, attach a receipt and open a payment proposal.
+            {mode === "manager"
+              ? "Nothing open. Add an invoice above to start a vote."
+              : "Nothing to vote on right now. New invoices from the manager appear here."}
           </p>
         )}
         <div className="mt-4 space-y-4">
           {open.map((a) => {
             const { p } = a;
-            const isMine = roleKeypair && p.proposer.equals(roleKeypair.publicKey);
+            const isMine = mode === "manager" && p.proposer.equals(state.manager);
             return (
               <article key={p.address.toBase58()} className="rounded-xl border border-slate-200 p-4">
                 <div className="flex flex-wrap items-start gap-4">
@@ -1544,7 +1755,7 @@ function ProposalsList(props: {
                         <span className="text-sm font-semibold text-emerald-800">Voting complete: Approved</span>
                       ) : (
                         <>
-                          {typeof role === "number" && p.myVote === null && (
+                          {mode === "resident" && p.myVote === null && (
                             <>
                               <button
                                 onClick={() => onVote(p, true)}
@@ -1563,20 +1774,18 @@ function ProposalsList(props: {
                               </button>
                             </>
                           )}
-                          {typeof role === "number" && p.myVote !== null && (
+                          {mode === "resident" && p.myVote !== null && (
                             <span className="text-sm text-slate-600">You have voted.</span>
                           )}
-                          {role === walletFlatNo && p.myVote === null && (
-                            <span className="w-full text-xs text-slate-500">
-                              This vote is signed in your own wallet. Nobody else can cast it.
-                            </span>
-                          )}
-                          {role === "manager" && (
-                            <span className="text-xs text-slate-500">Managers don&apos;t vote. Switch to a flat.</span>
+                          {mode === "manager" && (
+                            <span className="text-xs text-slate-500">Waiting for the flats&apos; votes. Managers don&apos;t vote.</span>
                           )}
                         </>
                       )}
-                      {roleKeypair && a.passed && (
+                      {mode === "resident" && a.passed && (
+                        <span className="w-full text-xs text-slate-500">The manager can now pay it.</span>
+                      )}
+                      {mode === "manager" && a.passed && (
                         <button
                           onClick={() => onExecute(p)}
                           disabled={!!busy}
@@ -1604,8 +1813,8 @@ function ProposalsList(props: {
       </section>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <h2 className="text-lg font-bold">Completed</h2>
-        {done.length === 0 && <p className="mt-2 text-sm text-slate-500">No completed proposals yet.</p>}
+        <h2 className="text-lg font-bold">Closed proposals</h2>
+        {done.length === 0 && <p className="mt-2 text-sm text-slate-500">No closed proposals yet.</p>}
         <ul className="mt-3 divide-y divide-slate-100">
           {done.map((a) => {
             const { p } = a;

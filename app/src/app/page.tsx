@@ -318,20 +318,21 @@ function Comparison() {
 
 function TryIt() {
   const steps = [
-    ["Set up", "One click builds a 5-flat building with funded test wallets (≈ 1 minute)."],
-    ["Propose", "As the Manager, use the sample receipt and open a payment proposal."],
-    ["Vote", "Switch to Flat 1, 2 and 3 and approve. Watch the bar cross the line."],
-    ["Pay & check", "Pay the supplier, then open it under Completed with the (i) button."],
+    ["Set up", "One click builds a 5-flat building with demo accounts (≈ 1 minute)."],
+    ["Add an invoice", "Connect as the Manager and add the sample receipt as a payment proposal."],
+    ["Vote", "Connect as Flat 1, 2 and 3 and approve. Watch the bar cross the line."],
+    ["Pay & check", "As the Manager, pay the supplier. It appears under Completed transactions with its date and amount."],
     ["Try to cheat", "As the Manager, try to empty the vault or add a fake flat. Both are rejected."],
   ];
   return (
     <section className="bg-emerald-900 text-white">
       <div className="mx-auto max-w-6xl px-4 py-16 md:py-20">
         <p className="text-sm font-semibold uppercase tracking-wide text-emerald-300">Try it in 2 minutes</p>
-        <h2 className="mt-2 text-3xl font-bold tracking-tight">Play every role yourself</h2>
+        <h2 className="mt-2 text-3xl font-bold tracking-tight">Connect as the manager or a resident</h2>
         <p className="mt-2 max-w-2xl text-emerald-100">
-          The demo gives you the manager and all five residents in one browser, with a role switcher at the top.
-          A step-by-step guide tells you what to do next.
+          The demo gives you a demo account for the manager and each of the five residents, or connect your own
+          wallet. The app detects your role and opens the Manager or Resident page. It pays every network fee, and a
+          step-by-step guide tells you what to do next.
         </p>
         <ol className="mt-8 grid gap-3 md:grid-cols-5">
           {steps.map(([t, d], i) => (
