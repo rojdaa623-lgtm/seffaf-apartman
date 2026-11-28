@@ -97,7 +97,7 @@ The same flow in plain text:
 anchor/programs/seffaf_apartman/   Solana program (Rust, Anchor 1.2.2)
   src/instructions/                one file per instruction
   src/state.rs                     account definitions
-  tests/                           26 LiteSVM tests (test_seffaf_apartman.rs, test_attacks.rs)
+  tests/                           32 LiteSVM tests (test_seffaf_apartman.rs, test_attacks.rs, test_isolation_scale.rs)
 app/                               Next.js 16 web app
   src/app/page.tsx                 landing page (problem, how it works, security, FAQ)
   src/components/Dashboard.tsx     live demo: /demo (setup + connect), /demo/manager, /demo/resident; vault and flats panel, proposals, votes
@@ -172,7 +172,7 @@ The program deployed on devnet logs and returns its error messages in Turkish (e
 
 ### Tests
 
-26 tests run against the compiled program in [LiteSVM](https://github.com/LiteSVM/litesvm) (`anchor/programs/seffaf_apartman/tests/`), including time travel for deadline tests. GitHub Actions builds the program (`cargo build-sbf`) and runs them on every push ([CI](.github/workflows/ci.yml)):
+32 tests run against the compiled program in [LiteSVM](https://github.com/LiteSVM/litesvm) (`anchor/programs/seffaf_apartman/tests/`), including time travel for deadline tests. GitHub Actions builds the program (`cargo build-sbf`) and runs them on every push ([CI](.github/workflows/ci.yml)):
 
 ```
 demo_scenario_end_to_end                          full demo: 5 flats, 2/5 fails, 3/5 pays, no double pay
@@ -201,6 +201,10 @@ dues_payment_is_recorded_on_flat
 six_flats_need_four_approvals                     test_attacks.rs: 3/6 can't pay, 4/6 pays
 flat_owner_cannot_take_over_another_flat_alone    test_attacks.rs
 known_gap_same_receipt_hash_is_not_blocked_on_chain   test_attacks.rs: documents a known gap
+resident_of_another_building_cannot_vote          test_isolation_scale.rs
+manager_cannot_reach_another_buildings_vault      test_isolation_scale.rs
+concurrent_proposals_are_independent              test_isolation_scale.rs: 5 open proposals at once
+building_with_20_flats / _50_flats / _100_flats   test_isolation_scale.rs: majority rule at scale
 ```
 
 ### Security tests
@@ -216,9 +220,15 @@ Results of the attack scenarios we test. **PASS** means an automated test tried 
 | Changing another flat's wallet | `flat_owner_cannot_take_over_another_flat_alone`: a flat owner proposes moving flat 3 to their own wallet; without a majority it can't execute and the owner is unchanged. `wallet_change_requires_vote`, `non_owner_cannot_propose_changes` | **PASS** ([CI run](https://github.com/rojdaa623-lgtm/seffaf-apartman/actions/runs/46200306317/job/141150772593)). Note: any flat owner may *open* such a proposal; only a majority can apply it |
 | Adding a fake flat for an extra vote | `fake_flat_cannot_be_registered`, `only_manager_registers_flats` | **PASS** ([CI run](https://github.com/rojdaa623-lgtm/seffaf-apartman/actions/runs/46200306317/job/141150772593)) |
 | Reusing the same invoice | `known_gap_same_receipt_hash_is_not_blocked_on_chain`: the program **accepts** a second proposal with the same receipt hash; it still needs 4 of 6 approvals to be paid | **NOT ENFORCED ON-CHAIN** (known gap). The web app blocks it (same file hash, same e-invoice ETTN, same printed number/date/total) and locks *Approve* for voters; those UI checks have no automated test yet |
+| Another building's resident votes here | `resident_of_another_building_cannot_vote`: a flat of building B paired with building A's apartment, or B's apartment with A's proposal | **PASS**: `AccountMismatch`, no vote counted ([CI run](https://github.com/rojdaa623-lgtm/seffaf-apartman/actions/runs/46201588085/job/141154782675)) |
+| A manager reaches another building's vault | `manager_cannot_reach_another_buildings_vault`: A's manager proposes a payment in B (`NotManager`); A's approved proposal is executed against B's vault (`AccountMismatch`); B's balance unchanged | **PASS** ([CI run](https://github.com/rojdaa623-lgtm/seffaf-apartman/actions/runs/46201588085/job/141154782675)) |
+| Votes of one proposal counted for another | `concurrent_proposals_are_independent`: 5 proposals open at once with different vote counts; only the two with 4/6 are paid | **PASS** ([CI run](https://github.com/rojdaa623-lgtm/seffaf-apartman/actions/runs/46201588085/job/141154782675)) |
+| Majority rule in bigger buildings | `building_with_20_flats`, `_50_flats`, `_100_flats`: exactly half can't pay, one more vote pays | **PASS** on-chain ([CI run](https://github.com/rojdaa623-lgtm/seffaf-apartman/actions/runs/46201588085/job/141154782675)). The web app itself is only exercised with 6 flats (see Future work) |
 | Sponsor signs a transaction that isn't the app's | [`scripts/sponsor_attack_tests.py`](scripts/sponsor_attack_tests.py) sends 7 malicious transactions to the live `/api/sponsor`: malformed body, wrong fee payer, plain SOL transfer to an attacker, a transfer hidden next to a real app instruction, a non-allow-listed program (Memo), the sponsor used inside an instruction, an app instruction without the user's signature | **PASS**: all 7 refused before signing; sponsor balance unchanged (442,935,960 → 442,935,960 lamports, run on 29 Nov 2026). Runs in CI on every push to `main` |
 
-Not covered by automated tests yet (so not claimed safe): the web app's duplicate-receipt and e-invoice checks, the role-based pages (they are UI; the program enforces the same rules on-chain), `/api/fund` abuse beyond its per-IP rate limit, and `/api/receipts` storage.
+Not covered by automated tests yet (so not claimed safe): the web app's duplicate-receipt and e-invoice checks (the tampered sample receipt was checked by hand on the live site), the role-based pages (they are UI; the program enforces the same rules on-chain), behaviour when the sponsor runs out of SOL, `/api/fund` abuse beyond its per-IP rate limit, `/api/receipts` storage, interrupted setups and RPC outages.
+
+**Privacy, stated precisely.** The app shows vote totals only and does not list what each neighbour paid. That is privacy in the interface: on-chain, `VoteRecord` and `Flat` accounts are public, as everything on Solana is.
 
 ---
 
@@ -360,7 +370,8 @@ The on-chain `receipt_hash` field already fits this: today it holds the SHA-256 
 Not done for the hackathon, listed so nobody mistakes them for done:
 
 - **On-chain duplicate-receipt guard**: a receipt PDA seeded by the file hash / e-invoice ETTN (needs a program upgrade).
-- **Scalability tests**: 20, 50 and 100 flats, many concurrent proposals, manager and resident changes at scale. The program allows up to 500 flats, but the web app reads all flats in one `getMultipleAccounts` call (100 accounts max), so it needs pagination beyond ~95 flats.
+- **Web app at scale**: the program's majority rule is tested with 20, 50 and 100 flats, but the web app reads all flats in one `getMultipleAccounts` call (100 accounts max), so it needs pagination beyond ~95 flats, and it has only been exercised with 6.
+- **Interrupted operations**: a demo setup cut off half-way can leave a partly created building whose demo keys were not saved yet; setup should be resumable.
 - **Production readiness**: a dedicated RPC provider instead of the rate-limited public devnet endpoint, structured error logging and alerts, separate Vercel environments with their own sponsor keys, backups of the Neon receipt store, and a review of what receipt data is stored.
 - **Upgrade authority**: move it to a multisig with a timelock (e.g. Squads) or make the program immutable after an audit.
 - **Sponsor funding**: `/api/fund` is limited per IP but can still be called repeatedly from many IPs; production needs authenticated buildings and a per-building fee budget.
