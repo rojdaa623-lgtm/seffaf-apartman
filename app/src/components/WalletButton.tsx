@@ -8,6 +8,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ConnectedWallet,
   WalletOption,
@@ -233,9 +234,16 @@ export default function WalletButton(props: {
         </>
       )}
 
-      {pickerOpen && (
-        // Scrollable overlay with a centred box: on short screens the whole picker stays reachable.
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40" onClick={() => setPickerOpen(false)}>
+      {pickerOpen &&
+        // Rendered into <body>: the sticky header uses backdrop-filter, which would otherwise confine
+        // this fixed overlay to the header's 64 px. Scrollable, so short screens reach every option.
+        createPortal(
+        <div
+          className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40"
+          onClick={() => setPickerOpen(false)}
+          translate="no"
+          lang="en"
+        >
           <div className="flex min-h-full items-center justify-center p-4">
           <div
             role="dialog"
@@ -318,7 +326,8 @@ export default function WalletButton(props: {
             </p>
           </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
