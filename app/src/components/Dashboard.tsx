@@ -32,6 +32,7 @@ import {
 import {
   APARTMENT_TAX_ID,
   Demo,
+  FLAT_COUNT,
   MONTHLY_DUES,
   MONTHLY_REIMBURSEMENT_LIMIT,
   SUPPLIER_CATEGORIES,
@@ -227,7 +228,13 @@ export default function Dashboard() {
 
   // The demo accounts held in this browser, offered in the Connect picker like wallets.
   const demoAccounts = useMemo(
-    () => (demo ? [demoWallet(demo.manager, "Manager"), ...demo.residents.map((r, i) => demoWallet(r, `Flat ${i + 1}`))] : []),
+    () =>
+      demo
+        ? [
+            demoWallet(demo.manager, "Manager"),
+            ...demo.residents.flatMap((r, i) => (r ? [demoWallet(r, `Flat ${i + 1}`)] : [])),
+          ]
+        : [],
     [demo],
   );
 
@@ -433,10 +440,10 @@ export default function Dashboard() {
   // Actions. Every one is signed by the connected account; the sponsor pays the network fee.
   // -------------------------------------------------------------------------
 
-  async function handleSetup(walletAddress?: PublicKey) {
+  async function handleSetup(ownWallets: (PublicKey | undefined)[]) {
     setBusy("Setting up demo");
     try {
-      const d = await setupDemo((msg, sig) => log(msg, sig ? "ok" : "info", sig), walletAddress);
+      const d = await setupDemo((msg, sig) => log(msg, sig ? "ok" : "info", sig), ownWallets);
       setDemo(d);
       log("Demo ready. Connect as the Manager or a flat to continue.", "ok");
     } catch (e) {
@@ -975,22 +982,35 @@ function SetupCard({
   busy,
   connected,
 }: {
-  onSetup: (wallet?: PublicKey) => void;
+  onSetup: (ownWallets: (PublicKey | undefined)[]) => void;
   busy: string | null;
   connected: PublicKey | null;
 }) {
-  const [address, setAddress] = useState("");
-  let wallet: PublicKey | undefined;
-  let addressError = "";
-  if (address.trim()) {
+  const [addresses, setAddresses] = useState<string[]>(() => Array.from({ length: FLAT_COUNT }, () => ""));
+  // Each flat: the resident's own wallet, an invalid entry, or undefined for a demo key.
+  const parsed = addresses.map((a) => {
+    if (!a.trim()) return { key: undefined as PublicKey | undefined, error: "" };
     try {
-      wallet = new PublicKey(address.trim());
+      return { key: new PublicKey(a.trim()), error: "" };
     } catch {
-      addressError = "That is not a valid Solana address.";
+      return { key: undefined, error: "Not a valid Solana address" };
     }
-  }
+  });
+  const seen = new Map<string, number>();
+  const rows = parsed.map((p, i) => {
+    if (!p.key) return p;
+    const k = p.key.toBase58();
+    if (seen.has(k)) return { key: p.key, error: `Already used for flat ${seen.get(k)! + 1}` };
+    seen.set(k, i);
+    return p;
+  });
+  const invalid = rows.some((r) => r.error);
+  const ownCount = rows.filter((r) => r.key && !r.error).length;
+  const connectedUsed = !!connected && addresses.some((a) => a.trim() === connected.toBase58());
+  const setAddress = (i: number, v: string) => setAddresses((list) => list.map((a, j) => (j === i ? v : a)));
+
   const steps: [IconName, string, string][] = [
-    ["users", "Accounts", "A manager and 5 residents get demo accounts."],
+    ["users", "Accounts", "A manager and 6 flats. Residents can bring their own wallet."],
     ["sparkles", "Test lira", "tTRY stands in for Turkish lira (1 tTRY = ₺1)."],
     ["vault", "Shared vault", "Owned by the program. No person holds its key."],
     ["lock", "Flats + lock", "Flats registered, setup locked: no fake flats later."],
@@ -1001,7 +1021,7 @@ function SetupCard({
       <PageTitle
         eyebrow="Live demo · Solana devnet"
         title="Set up a demo building"
-        subtitle="One click creates a building on a public test network. No sign-up, only test money, and the app pays every network fee."
+        subtitle="One click creates a 6-flat building on a public test network. No sign-up, only test money, and the app pays every network fee."
       />
       <Card className="mt-6 overflow-hidden">
         <ol className="grid gap-px bg-slate-100 sm:grid-cols-5">
@@ -1017,33 +1037,63 @@ function SetupCard({
           ))}
         </ol>
         <div className="border-t border-slate-100 p-5">
-          <label className="block text-sm font-semibold text-slate-800" htmlFor="wallet-flat">
-            Optional: your own wallet as flat 6
-          </label>
-          <p className="mt-0.5 text-xs text-slate-500">
-            The building then has 6 flats (4 approvals needed). Flat 6&apos;s votes and dues can only be signed in your
-            wallet (e.g. Phantom on Devnet). The app never holds its key, and your wallet pays no fees.
+          <p className="text-sm font-semibold text-slate-800">Who holds each flat&apos;s key?</p>
+          <p className="mt-0.5 text-xs leading-relaxed text-slate-500">
+            For real trust, each resident creates their own wallet (e.g. Phantom on Devnet) and gives only its public
+            address. The flat is registered to that address in the contract before setup is locked; this app never sees
+            its key and only that wallet can vote for the flat. Leave a flat empty to give it a <b>demo key</b> kept in
+            this browser, so one person can try every role.
           </p>
-          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-            <input
-              id="wallet-flat"
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              placeholder={connected ? "Or paste another wallet address" : "Connect a wallet (top right) or paste its address"}
-              spellCheck={false}
-              className="h-10 min-w-0 flex-1 rounded-xl border border-slate-300 px-3 font-mono text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20"
-            />
-            {connected && address.trim() !== connected.toBase58() && (
-              <Button variant="soft" icon="wallet" onClick={() => setAddress(connected.toBase58())}>
-                Use my connected wallet
-              </Button>
-            )}
-          </div>
-          {addressError && <p className="mt-1 text-xs font-medium text-red-700">{addressError}</p>}
+          <ul className="mt-3 space-y-2">
+            {rows.map((r, i) => (
+              <li key={i} className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
+                <span className="flex w-24 shrink-0 items-center gap-2 text-sm font-semibold text-slate-800">
+                  <span className="grid h-7 w-7 place-items-center rounded-lg bg-slate-100 text-xs tabular-nums text-slate-700">
+                    {i + 1}
+                  </span>
+                  Flat {i + 1}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <input
+                    value={addresses[i]}
+                    onChange={(e) => setAddress(i, e.target.value)}
+                    placeholder="Demo key (leave empty) or the resident's own wallet address"
+                    spellCheck={false}
+                    aria-label={`Wallet for flat ${i + 1}`}
+                    className={`h-10 w-full rounded-xl border bg-white px-3 font-mono text-[13px] outline-none focus:ring-2 ${
+                      r.error
+                        ? "border-red-300 focus:border-red-500 focus:ring-red-500/20"
+                        : "border-slate-300 focus:border-emerald-600 focus:ring-emerald-600/20"
+                    }`}
+                  />
+                  {r.error && <p className="mt-1 text-xs font-medium text-red-700">{r.error}</p>}
+                </div>
+                <span className="w-28 shrink-0">
+                  {r.key && !r.error ? (
+                    <Badge tone="emerald">Own wallet</Badge>
+                  ) : connected && !connectedUsed && !addresses[i].trim() ? (
+                    <button
+                      onClick={() => setAddress(i, connected.toBase58())}
+                      className="text-xs font-semibold text-emerald-700 underline decoration-dotted hover:text-emerald-900"
+                    >
+                      Use my connected wallet
+                    </button>
+                  ) : (
+                    <Badge tone="slate">Demo key</Badge>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/60 p-5">
-          <p className="text-xs text-slate-500">Takes about 30–60 seconds on the public test network.</p>
-          <Button size="lg" icon="home" onClick={() => onSetup(wallet)} disabled={!!busy || !!addressError}>
+          <p className="text-xs text-slate-500">
+            {ownCount > 0
+              ? `${ownCount} flat${ownCount === 1 ? "" : "s"} on residents' own wallets, ${FLAT_COUNT - ownCount} on demo keys. `
+              : "All flats on demo keys. "}
+            Takes about 30–60 seconds on the public test network.
+          </p>
+          <Button size="lg" icon="home" onClick={() => onSetup(rows.map((r) => r.key))} disabled={!!busy || invalid}>
             {busy ? "Setting up…" : "Set up demo building"}
           </Button>
         </div>
@@ -1116,7 +1166,7 @@ function ConnectCard(props: {
               </li>
             ))}
           </ul>
-          <div className="mt-auto grid grid-cols-5 gap-2 pt-5">
+          <div className="mt-auto grid grid-cols-6 gap-2 pt-5">
             {flats.map((d) => (
               <button
                 key={d.name}
@@ -1138,7 +1188,9 @@ function ConnectCard(props: {
         <IconTile name="wallet" tone="slate" />
         <span className="min-w-0 flex-1">
           <span className="block text-sm font-semibold text-slate-900">
-            {demo.walletFlat ? `Flat ${demo.walletFlat.flatNo} belongs to your wallet` : "Use your own wallet"}
+            {demo.ownWallets.length > 0
+              ? `Flat${demo.ownWallets.length === 1 ? "" : "s"} ${demo.ownWallets.map((w) => w.flatNo).join(", ")}: connect the resident's own wallet`
+              : "Use your own wallet"}
           </span>
           <span className="block text-sm text-slate-500">
             Connect Phantom or another Solana wallet. You approve every action in it; the app pays the fees.
@@ -1379,6 +1431,15 @@ function VaultFlatsCard({ state, demo, me }: { state: ChainState; demo: Demo; me
                         </span>
                         Flat {f.no}
                         {mine && <Badge tone="emerald">You</Badge>}
+                        {demo.residents[f.no - 1]?.publicKey.equals(f.owner) ? (
+                          <span title="Key generated by the demo and kept in this browser">
+                            <Badge tone="slate">Demo key</Badge>
+                          </span>
+                        ) : (
+                          <span title="The resident's own wallet: this app has no key for it">
+                            <Badge tone="violet">Own wallet</Badge>
+                          </span>
+                        )}
                       </span>
                     </td>
                     <td className="px-3 py-3">
@@ -1426,12 +1487,17 @@ function ChangeWalletCard(props: {
   }
   return (
     <Card>
-      <CardHeader icon="wallet" tone="violet" title="Change my wallet" subtitle={`Bind flat ${flatNo} to another wallet`} />
+      <CardHeader
+        icon="wallet"
+        tone="violet"
+        title="Register my own wallet"
+        subtitle={`Move flat ${flatNo} to a wallet only you control`}
+      />
       <div className="space-y-3 p-5">
         <p className="text-sm text-slate-600">
-          Paste the wallet you want to use (e.g. your Phantom address). The contract records it as a{" "}
-          <b>ChangeWallet</b> proposal; it takes effect after {state.threshold} of {state.totalFlats} flats approve, so a
-          stolen key can&apos;t quietly take a flat over.
+          Create a wallet yourself (e.g. Phantom on Devnet) and paste its public address. The contract records it as a{" "}
+          <b>ChangeWallet</b> proposal and writes it to the flat once {state.threshold} of {state.totalFlats} flats approve,
+          so nobody can quietly take a flat over with a stolen key.
         </p>
         {open && open.kind.type === "changeWallet" ? (
           <p className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-inset ring-amber-200">
@@ -1460,7 +1526,7 @@ function ChangeWalletCard(props: {
                 if (target && (await onPropose(target))) setAddress("");
               }}
             >
-              Propose wallet change
+              Register this wallet
             </Button>
           </>
         )}

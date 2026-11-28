@@ -9,6 +9,7 @@
 |---|---|
 | Live demo | https://seffaf-apartman.vercel.app |
 | Program (devnet) | [`GdXMRqP1fFbgaLWX7a9pmXtZJvumWGK6vngRn2B5U9UV`](https://explorer.solana.com/address/GdXMRqP1fFbgaLWX7a9pmXtZJvumWGK6vngRn2B5U9UV?cluster=devnet) |
+| Vault address | One per building: the token account at PDA `["vault", apartment]`. Each demo setup creates a new building, so the demo shows its vault address (with an Explorer link) in the *Shared vault and flats* panel |
 | Pitch deck | `TODO: link` |
 | Demo video | `TODO: link` |
 
@@ -33,6 +34,39 @@ Turkey has millions of apartment buildings run by a volunteer or paid manager (*
 
 ## How it works
 
+```mermaid
+flowchart LR
+  subgraph Residents
+    R1["Flat 1..6<br/>own wallet (Phantom) or demo key"]
+  end
+  M["Manager"]
+  subgraph Program["Solana program GdXM…U9UV (Anchor)"]
+    A["Apartment PDA<br/>rules, threshold, manager"]
+    F["Flat PDAs<br/>owner wallet, total_paid"]
+    P["Proposal PDAs<br/>kind, receipt_hash, votes"]
+    V["VoteRecord PDAs<br/>one per flat per proposal"]
+    VA[("Vault token account<br/>owner = Apartment PDA")]
+  end
+  S["Supplier"]
+  R1 -- "pay_dues" --> VA
+  M -- "create_proposal + receipt SHA-256" --> P
+  R1 -- "cast_vote (signed by the flat's wallet)" --> V
+  V --> P
+  P -- "execute_proposal: only if yes ≥ ⌊n/2⌋+1" --> VA
+  VA -- "transfer signed by PDA seeds" --> S
+  subgraph Web["Next.js app (Vercel)"]
+    UI["/demo · /demo/manager · /demo/resident"]
+    SP["/api/sponsor: pays every fee (allow-listed)"]
+    AI["/api/receipt: Claude reads the receipt"]
+    DB[("Neon: receipt files by hash")]
+  end
+  UI -. "user signs in wallet" .-> SP
+  SP -. "fee payer" .-> Program
+  UI --> AI --> DB
+```
+
+The same flow in plain text:
+
 ```
  Resident wallets ──pay_dues──▶ ┌──────────────────────────┐
                                 │  Vault (SPL token acct)  │
@@ -48,6 +82,13 @@ Turkey has millions of apartment buildings run by a volunteer or paid manager (*
                               └──▶ receipt file (accepted only if its SHA-256 matches) + server-written AI reading in Neon
 ```
 
+## Why Solana
+
+- **A vault no person controls.** The vault is a token account owned by a program-derived address. Only the program can sign a payout, and only under its rules; there is no key the manager could hold or lose.
+- **Every vote is a signature.** A vote is a transaction signed by the flat's own wallet and stored as its own `VoteRecord` account, so it can't be forged, repeated or edited.
+- **Cheap and fast enough for every action.** Fees are a fraction of a cent and confirmation takes seconds, so each dues payment and vote can be its own on-chain record. The demo goes further: a sponsor pays every fee, so users pay nothing.
+- **Publicly verifiable.** Residents, auditors or a court can check the vault, the flats and the votes on Solana Explorer without asking the manager.
+
 ### Repository layout
 
 ```
@@ -57,7 +98,7 @@ anchor/programs/seffaf_apartman/   Solana program (Rust, Anchor 1.2.2)
   tests/                           23 LiteSVM tests
 app/                               Next.js 16 web app
   src/app/page.tsx                 landing page (problem, how it works, security, FAQ)
-  src/components/Dashboard.tsx     live demo: /demo (connect), /demo/manager, /demo/resident; guided steps, proposals, votes, transactions
+  src/components/Dashboard.tsx     live demo: /demo (setup + connect), /demo/manager, /demo/resident; vault and flats panel, proposals, votes
   src/lib/sampleReceipt.ts         generates genuine and tampered sample e-Arşiv receipts (real QR codes)
   src/lib/einvoice.ts              e-invoice QR decoding and checks (VKN/TCKN checksum, totals, ETTN reuse)
   src/lib/solana.ts, demo.ts       client, PDAs, one-click demo setup
@@ -122,6 +163,10 @@ scripts/dev.sh                     local validator (program preloaded) + dev ser
 | Fake or altered receipt | e-Arşiv QR checks: tax-id checksum, totals, date, invoice number, requested amount vs. invoice; AI warnings. Not yet confirmed with GİB | — |
 | Overspending / two proposals draining the vault | Balance check at create **and** execute | `payment_fails_if_vault_is_short_at_execution` |
 | Old wallet keeps voting after a lost phone | `ChangeWallet` via vote; old key rejected afterwards | `wallet_change_requires_vote` |
+
+### Language of on-chain messages
+
+The program deployed on devnet logs and returns its error messages in Turkish (e.g. `#[msg("Bu islemi yalnizca yonetici yapabilir")]` in `error.rs`), because it was first written for Turkish buildings. The source here is kept identical to the deployed binary so the two can be compared. The web app maps every error code to English (`PROGRAM_ERRORS` in `app/src/lib/solana.ts`), so users never see the Turkish text. Redeploying with English messages needs about 3–4 devnet SOL for the program account.
 
 ### Tests
 
@@ -218,13 +263,13 @@ Environment variables (see `.env.example`):
 
 ## Demo flow (≈3 min)
 
-1. One click creates a 5-flat building, registers flats, **locks setup**, and every flat pays 1,000 tTRY → vault holds 5,000.
-2. **Attack:** the manager tries to add a 6th flat and to withdraw from the vault directly — both rejected by the program.
+1. One click creates a 6-flat building (each flat on its resident's own wallet or a demo key), registers the flats, **locks setup**, and every flat pays 1,000 tTRY → vault holds 6,000.
+2. **Attack:** the manager tries to add a 7th flat and to withdraw from the vault directly — both rejected by the program.
 3. Click **Use a sample receipt** (or upload a photo) → AI reads the Turkish receipt (*"Asansör Bakım Ltd. Şti., ₺1,440 incl. VAT"*), fills the form in English and flags anything odd.
-4. 2/5 approvals: nothing moves. 3/5: payment goes to the vendor automatically.
+4. 3/6 approvals: nothing moves. 4/6: the manager can pay, and the program sends the money to the vendor.
 5. The vault balance drops and the paid proposal moves to **Closed proposals**; the (i) button shows outcome, vote totals, dates, payee and the verified receipt. Every movement of the vault is public on Solana Explorer through the vault address in the *Shared vault and flats* panel.
 
-**Roles come from the connected wallet.** Press **Connect** and pick a demo account (Manager, Flat 1–5) or your own wallet. The app reads the building on-chain: if the address is the `Apartment.manager` it opens **/demo/manager** (add invoices, pay approved proposals, withdraw, the cheating tests); if it owns a `Flat` it opens **/demo/resident** (pay monthly dues, approve or reject, see the flat's total). Each page shows only what that role may do, and the program enforces the same split on-chain. Any other address sees only the public totals. A step-by-step guide shows what to do next, and every resident's browser downloads each receipt file and re-hashes it against the on-chain fingerprint before they vote.
+**Roles come from the connected wallet.** Press **Connect** and pick a demo account (Manager, or a flat with a demo key) or your own wallet. The app reads the building on-chain: if the address is the `Apartment.manager` it opens **/demo/manager** (add invoices, pay approved proposals, withdraw, the cheating tests); if it owns a `Flat` it opens **/demo/resident** (pay monthly dues, approve or reject, see the flat's total). Each page shows only what that role may do, and the program enforces the same split on-chain. Any other address sees only the public totals. A step-by-step guide shows what to do next, and every resident's browser downloads each receipt file and re-hashes it against the on-chain fingerprint before they vote.
 
 **No fees for users.** Every action is a gasless transaction: the browser sets the sponsor as fee payer, the user signs in their wallet, and `/api/sponsor` adds the sponsor's signature. The sponsor only co-signs transactions that call the program's resident/manager actions (plus token, associated-token and compute-budget instructions), never with its address inside an instruction. The program makes a voter pay the rent of their vote record, so a vote transaction starts with a refund of exactly that rent from the sponsor; the wallet's balance does not change. The same refund covers a flat owner's wallet-change proposal. Neither account type can be closed, so the refunded rent can't be recovered and farmed.
 
@@ -257,9 +302,13 @@ What a resident has to trust, and what they can check for themselves.
 | **Demo accounts** live in the browser; the sponsor wallet pays fees and the manager's rent | Demo convenience only | Embedded wallets (phone login) per resident |
 | **Invoice authenticity** is checked offline (QR consistency) | A perfectly forged QR would pass | Fetch the invoice from e-invoice integrator APIs by ETTN (see below) |
 
-### Voting with your own wallet
+### Each resident's own wallet
 
-The **Connect** button in the top-right works like Uniswap's: it auto-detects the Solana wallets installed in the browser (Wallet Standard, with a fallback for legacy injected providers; no extra packages) and, once connected, shows `Flat N · abcd…wxyz` if that wallet owns a flat in the building and opens the Resident page. Only the connected visitor's own address is shown. When setting up the demo you can use the connected wallet (or paste any address) as flat 6. The building is then created with **6 flats** and flat 6 is registered to that address, before setup is locked; flats can never be added afterwards, which is exactly what the *fake flat* test checks. The app holds no key for flat 6: voting as flat 6 asks your wallet to sign `cast_vote`, and the program accepts the vote only if the signer is the flat's registered owner. Without your wallet's signature, flat 6 cannot vote. Your wallet needs no SOL: the sponsor pays the fees (see above), and at setup the manager pays flat 6's first dues on its behalf.
+Trust only works if each flat's key belongs to its resident. At setup, every flat (1–6) can be given the address of a wallet **the resident created themselves** (e.g. Phantom on Devnet). `register_flat` writes that address into the flat's `Flat` account before `finalize_setup` locks the building; flats can never be added afterwards, which is exactly what the *fake flat* test checks. The app holds no key for such a flat: voting or paying dues asks that wallet to sign, and the program accepts a vote only if the signer is the flat's registered owner. Flats left empty get a **demo key** kept in the browser, so one person can try every role; the *Shared vault and flats* panel labels every flat **Own wallet** or **Demo key**.
+
+After setup a resident can move their flat to a wallet of their own with **Register my own wallet**. The program records it as a `ChangeWallet` proposal and writes the new owner only after a majority of flats approves and it is executed, so nobody can take a flat over with a stolen key. The resident's wallet never needs SOL: the sponsor pays the fees (see above), and at setup the manager pays the first dues of own-wallet flats on their behalf.
+
+The **Connect** button works like Uniswap's: it auto-detects the Solana wallets installed in the browser (Wallet Standard, with a fallback for legacy injected providers; no extra packages) and opens the Manager or Resident page for the connected address.
 
 ### Vote privacy and when a vote is decided
 

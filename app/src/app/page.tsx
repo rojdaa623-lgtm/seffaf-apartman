@@ -12,6 +12,7 @@ export default function Landing() {
       <Hero />
       <Problem />
       <HowItWorks />
+      <WhySolana />
       <Guarantees />
       <AiSection />
       <Comparison />
@@ -33,6 +34,9 @@ function Nav() {
         <nav className="flex items-center gap-1 text-sm sm:gap-4">
           <a href="#how" className="hidden text-slate-600 hover:text-slate-900 sm:inline">
             How it works
+          </a>
+          <a href="#solana" className="hidden text-slate-600 hover:text-slate-900 sm:inline">
+            Why Solana
           </a>
           <a href="#security" className="hidden text-slate-600 hover:text-slate-900 sm:inline">
             Security
@@ -183,25 +187,73 @@ function Problem() {
 
 function HowItWorks() {
   const steps = [
-    ["Residents pay dues", "Each flat pays into a shared vault on Solana. Its owner is a program address, so nobody holds its key."],
-    ["Manager proposes", "To pay a supplier, the manager opens a proposal with the receipt. The receipt's SHA-256 fingerprint is stored on-chain."],
-    ["AI checks the receipt", "Claude reads vendor, date, total and VAT, and flags anything suspicious so residents know what to look at."],
-    ["Flats vote", "One flat, one vote. Money is released only after more than half of the flats approve."],
-    ["Paid to the supplier", "The program pays the recipient in the proposal directly. Every step is a public, verifiable transaction."],
+    [
+      "Residents pay into a vault nobody owns",
+      "Every flat pays its dues into one shared vault on Solana. The vault belongs to the program (a PDA), not to the manager or any person, and each flat is bound to its resident's own wallet.",
+    ],
+    [
+      "The manager proposes, with the receipt",
+      "To pay a supplier, the manager opens a proposal with the invoice. Its SHA-256 fingerprint goes on-chain, the e-Arşiv QR code is checked and AI flags anything odd.",
+    ],
+    [
+      "The flats vote, the program pays",
+      "One flat, one vote, signed in each resident's wallet. Only when more than half approve does the program pay the supplier directly. Nobody can skip a step.",
+    ],
   ];
   return (
-    <Section id="how" eyebrow="How it works" title="Five steps, all enforced by code" tint>
-      <ol className="grid gap-4 md:grid-cols-5">
+    <Section id="how" eyebrow="How it works" title="Three steps, all enforced by code" tint>
+      <ol className="grid gap-4 md:grid-cols-3">
         {steps.map(([t, d], i) => (
-          <li key={t} className="relative rounded-2xl border border-slate-200 bg-white p-5">
-            <span className="grid h-8 w-8 place-items-center rounded-full bg-emerald-700 text-sm font-bold text-white">
+          <li key={t} className="relative rounded-2xl border border-slate-200 bg-white p-6">
+            <span className="grid h-9 w-9 place-items-center rounded-full bg-emerald-700 text-sm font-bold text-white">
               {i + 1}
             </span>
-            <h3 className="mt-3 font-semibold">{t}</h3>
-            <p className="mt-1 text-sm text-slate-600">{d}</p>
+            <h3 className="mt-4 text-lg font-semibold">{t}</h3>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600">{d}</p>
           </li>
         ))}
       </ol>
+      <div className="mt-8">
+        <Link
+          href="/demo"
+          className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-3 font-semibold text-white shadow-sm hover:bg-emerald-800"
+        >
+          Try Demo →
+        </Link>
+      </div>
+    </Section>
+  );
+}
+
+function WhySolana() {
+  const items = [
+    [
+      "A vault no person controls",
+      "A program-derived address (PDA) can hold tokens and sign payouts only through the program's rules. That is the core guarantee: no key exists that the manager could hold.",
+    ],
+    [
+      "Every vote is a signature",
+      "A vote is a transaction signed by the flat's own wallet and stored as its own account, so it can't be forged, repeated or changed later.",
+    ],
+    [
+      "Cheap enough for every vote",
+      "A transaction costs a fraction of a cent and confirms in seconds, so each dues payment and each vote can be its own on-chain record. In this demo a sponsor pays even that.",
+    ],
+    [
+      "Anyone can check it",
+      "Accounts and transactions are public. A resident, an auditor or a court can verify the vault, the flats and the votes on Solana Explorer without asking the manager.",
+    ],
+  ];
+  return (
+    <Section id="solana" eyebrow="Why Solana" title="Trust comes from the program, not from the manager">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {items.map(([t, d]) => (
+          <div key={t} className="rounded-2xl border border-slate-200 bg-white p-5">
+            <h3 className="font-semibold">{t}</h3>
+            <p className="mt-1 text-sm leading-relaxed text-slate-600">{d}</p>
+          </div>
+        ))}
+      </div>
     </Section>
   );
 }
@@ -318,9 +370,9 @@ function Comparison() {
 
 function TryIt() {
   const steps = [
-    ["Set up", "One click builds a 5-flat building with demo accounts (≈ 1 minute)."],
+    ["Set up", "One click builds a 6-flat building. Give a flat your own wallet, or let the demo create a key (≈ 1 minute)."],
     ["Add an invoice", "Connect as the Manager and add the sample receipt as a payment proposal."],
-    ["Vote", "Connect as Flat 1, 2 and 3 and approve. Watch the bar cross the line."],
+    ["Vote", "Connect as four flats and approve. Watch the bar cross the line."],
     ["Pay & check", "As the Manager, pay the supplier. The vault balance drops and the closed proposal shows who was paid."],
     ["Try to cheat", "As the Manager, try to empty the vault or add a fake flat. Both are rejected."],
   ];
@@ -330,8 +382,8 @@ function TryIt() {
         <p className="text-sm font-semibold uppercase tracking-wide text-emerald-300">Try it in 2 minutes</p>
         <h2 className="mt-2 text-3xl font-bold tracking-tight">Connect as the manager or a resident</h2>
         <p className="mt-2 max-w-2xl text-emerald-100">
-          The demo gives you a demo account for the manager and each of the five residents, or connect your own
-          wallet. The app detects your role and opens the Manager or Resident page. It pays every network fee, and a
+          Residents can register their own wallet for their flat; any flat without one gets a demo key, so you can
+          play every role yourself. The app detects your role and opens the Manager or Resident page. It pays every network fee, and a
           step-by-step guide tells you what to do next.
         </p>
         <ol className="mt-8 grid gap-3 md:grid-cols-5">
@@ -362,7 +414,7 @@ function Faq() {
     ],
     [
       "Do residents need to understand crypto?",
-      "No. The goal is an experience like a banking app: residents see proposals, receipts and a vote button. Wallets can be created for them; the demo does exactly that behind the scenes.",
+      "No. The goal is an experience like a banking app: residents see proposals, receipts and a vote button. Each resident creates their own wallet (in production an embedded wallet with a phone login), so only they can vote for their flat. In the demo, flats without a wallet get a demo key kept in the browser, so one person can try every role.",
     ],
     [
       "What if a flat owner loses their wallet?",
