@@ -8,6 +8,7 @@ import {
   createMintToInstruction,
   createTransferInstruction,
   getAssociatedTokenAddressSync,
+  unpackAccount,
 } from "@solana/spl-token";
 
 import {
@@ -25,8 +26,9 @@ import {
   pda,
   programFor,
   sendAndConfirmTransaction,
+  explorerAddress,
+  PROGRAM_ID,
   short,
-  tokenBalance,
 } from "@/lib/solana";
 import {
   APARTMENT_TAX_ID,
@@ -45,7 +47,7 @@ import Logo from "./Logo";
 import { Badge, Button, Card, CardHeader, EmptyState, Icon, IconName, IconTile, Skeleton, StatTile } from "./ui";
 import WalletButton from "./WalletButton";
 import { ConnectedWallet, demoWallet, rememberWallet, shortAddress } from "@/lib/wallets";
-import { sendSponsored, voteRentRefund } from "@/lib/sponsor";
+import { proposalRentRefund, sendSponsored, voteRentRefund } from "@/lib/sponsor";
 import { VaultTx, fetchVaultHistory } from "@/lib/history";
 import { makeSampleReceipt } from "@/lib/sampleReceipt";
 import {
@@ -82,6 +84,13 @@ import {
 type Role = "manager" | "visitor" | number;
 
 type View = "home" | "manager" | "resident";
+
+// On-chain account shapes, as decoded by the program's coder.
+type Prog = ReturnType<typeof programFor>;
+type ApartmentAccount = Awaited<ReturnType<Prog["account"]["apartment"]["fetch"]>>;
+type FlatAccount = Awaited<ReturnType<Prog["account"]["flat"]["fetch"]>>;
+type ProposalAccount = Awaited<ReturnType<Prog["account"]["proposal"]["fetch"]>>;
+type VoteAccount = Awaited<ReturnType<Prog["account"]["voteRecord"]["fetch"]>>;
 
 type LogEntry = { time: string; msg: string; sig?: string; kind: "ok" | "err" | "info" };
 
@@ -162,7 +171,6 @@ type ChainState = {
   fetchedAt: number;
 };
 
-const fmtDate = (sec: number) => new Date(sec * 1000).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 
 function roleLabel(role: Role | null): string | null {
   if (role === "manager") return "Manager";
@@ -235,32 +243,46 @@ export default function Dashboard() {
         ? "manager"
         : (state.flats.find((f) => f.owner.equals(wallet.publicKey))?.no ?? "visitor");
 
-  // Read the current state from the chain
+  // Read the current state from the chain in two requests (the public test network rate-limits
+  // bursts): 1) apartment + vault + every flat, 2) every proposal + this flat's vote records.
+  const polls = useRef(0);
+  const failures = useRef(0);
   const refresh = useCallback(async () => {
     if (!demo) return;
     try {
       const p = programFor(demo.manager);
-      const apt = await p.account.apartment.fetch(demo.apartment);
-      const flatPdas = Array.from({ length: apt.totalFlats }, (_, i) => pda.flat(demo.apartment, i + 1));
-      const flatAccs = await p.account.flat.fetchMultiple(flatPdas);
-      const flats: FlatView[] = flatAccs
-        .map((f, i) =>
-          f ? { no: i + 1, owner: f.owner, totalPaid: Number(f.totalPaid.toString()) } : null,
-        )
+      const decode = <T,>(name: "Apartment" | "Flat" | "Proposal" | "VoteRecord", data: Buffer): T =>
+        p.coder.accounts.decode<T>(name, data);
+      const flatPdas = Array.from({ length: flatCount(demo) }, (_, i) => pda.flat(demo.apartment, i + 1));
+      const [aptInfo, vaultInfo, ...flatInfos] = await connection.getMultipleAccountsInfo([
+        demo.apartment,
+        demo.vault,
+        ...flatPdas,
+      ]);
+      if (!aptInfo || !vaultInfo) throw new Error("Account does not exist");
+      const apt = decode<ApartmentAccount>("Apartment", aptInfo.data);
+      const vaultBalance = Number(unpackAccount(demo.vault, vaultInfo).amount);
+      const flats: FlatView[] = flatInfos
+        .map((info, i) => {
+          if (!info) return null;
+          const f = decode<FlatAccount>("Flat", info.data);
+          return { no: i + 1, owner: f.owner, totalPaid: Number(f.totalPaid.toString()) };
+        })
         .filter((x): x is FlatView => x !== null);
 
       const count = Number(apt.proposalCount.toString());
       const propPdas = Array.from({ length: count }, (_, i) => pda.proposal(demo.apartment, i));
-      const propAccs = count ? await p.account.proposal.fetchMultiple(propPdas) : [];
-
       const me = walletRef.current?.publicKey;
       const myFlat = me ? flats.find((f) => f.owner.equals(me))?.no : undefined;
-      const voteAccs =
-        myFlat && count ? await p.account.voteRecord.fetchMultiple(propPdas.map((pp) => pda.vote(pp, myFlat))) : [];
+      const votePdas = myFlat ? propPdas.map((pp) => pda.vote(pp, myFlat)) : [];
+      const second = count ? await connection.getMultipleAccountsInfo([...propPdas, ...votePdas]) : [];
+      const propInfos = second.slice(0, count);
+      const voteInfos = second.slice(count);
 
-      const proposals: ProposalView[] = propAccs
-        .map((acc, i) => {
-          if (!acc) return null;
+      const proposals: ProposalView[] = propInfos
+        .map((info, i) => {
+          if (!info) return null;
+          const acc = decode<ProposalAccount>("Proposal", info.data);
           const k = acc.kind;
           let kind: ProposalKindView;
           if (k.payment) {
@@ -279,7 +301,8 @@ export default function Dashboard() {
             kind = { type: "changeManager", newManager: k.changeManager!.newManager };
           }
           const st = acc.status as Record<string, unknown>;
-          const vote = voteAccs[i];
+          const voteInfo = voteInfos[i];
+          const vote = voteInfo ? decode<VoteAccount>("VoteRecord", voteInfo.data) : null;
           return {
             address: propPdas[i],
             id: Number(acc.id.toString()),
@@ -302,27 +325,27 @@ export default function Dashboard() {
         manager: apt.manager,
         totalFlats: apt.totalFlats,
         threshold: Math.floor(apt.totalFlats / 2) + 1,
-        vault: await tokenBalance(demo.vault),
+        vault: vaultBalance,
         flats,
         proposals,
         fetchedAt: Date.now() / 1000,
       });
+      failures.current = 0;
       setNetError(null);
 
-      // Completed transactions of the vault (only new ones are fetched).
-      const showHistory = (h: VaultTx[]) => {
-        setHistory(h);
-        setHistoryError(false);
-      };
-      fetchVaultHistory(demo.vault, showHistory)
-        .then((h) => {
+      // Completed transactions of the vault: on the first read and then every 4th one (~40 s).
+      if (polls.current++ % 4 === 0) {
+        const showHistory = (h: VaultTx[]) => {
           setHistory(h);
           setHistoryError(false);
-        })
-        .catch((e) => {
-          console.warn("Vault history:", e);
-          setHistoryError(true); // public test-network RPCs rate-limit; the next poll retries
-        });
+        };
+        fetchVaultHistory(demo.vault, showHistory)
+          .then(showHistory)
+          .catch((e) => {
+            console.warn("Vault history:", e);
+            setHistoryError(true); // the next round retries
+          });
+      }
 
       // Fetch receipt previews this browser doesn't have from the server.
       const toAsk = proposals
@@ -338,20 +361,31 @@ export default function Dashboard() {
         // Network was reset: the old demo no longer exists on-chain
         setNetError("This demo building was not found (the test network may have been reset). Reset the demo and set it up again.");
       } else {
-        setNetError("Could not reach the network. Retrying…");
+        // A single refused request (HTTP 429 from the public test network) is normal: keep showing
+        // the last data and only mention it when several reads in a row fail.
+        console.warn("Chain read:", e);
+        if (++failures.current >= 3) {
+          setNetError("The public test network is busy. Showing the latest data; retrying…");
+        }
       }
     }
   }, [demo]);
 
   // Poll the chain regularly (first read immediately, and again when the account changes).
+  // Paused while the tab is hidden, to stay within the public test network's rate limits.
   const walletKey = wallet?.publicKey.toBase58() ?? "";
   useEffect(() => {
     if (!demo) return;
+    const tick = () => {
+      if (!document.hidden) refresh();
+    };
     const first = setTimeout(refresh, 0);
-    const t = setInterval(refresh, 8000); // gentle on public test-network rate limits
+    const t = setInterval(tick, 10000);
+    document.addEventListener("visibilitychange", tick);
     return () => {
       clearTimeout(first);
       clearInterval(t);
+      document.removeEventListener("visibilitychange", tick);
     };
   }, [demo, refresh, walletKey]);
 
@@ -572,6 +606,43 @@ export default function Dashboard() {
     );
   }
 
+  /**
+   * A flat owner proposes a new wallet for their flat. The program records it as a ChangeWallet
+   * proposal; it takes effect on-chain only after a majority of flats approves and it is executed,
+   * so a stolen key can't quietly take a flat over.
+   */
+  async function proposeWalletChange(newOwner: PublicKey) {
+    if (!demo || !wallet || typeof role !== "number" || !state) return false;
+    const w = wallet;
+    const flatNo = role;
+    const id = state.proposals.reduce((m, p) => Math.max(m, p.id + 1), 0);
+    return run(
+      w.demo ? "Proposing the wallet change" : "Waiting for your wallet",
+      async () => {
+        const prog = programFor(demo.manager);
+        // Re-read the counter: the proposal address depends on it.
+        const apt = await prog.account.apartment.fetch(demo.apartment);
+        const next = Math.max(id, Number(apt.proposalCount.toString()));
+        const ix = await prog.methods
+          .createProposal(
+            { changeWallet: { flatNo, newOwner } },
+            Array.from(new Uint8Array(32)),
+            `Flat ${flatNo}: register wallet ${short(newOwner)}`,
+          )
+          .accountsPartial({
+            proposer: w.publicKey,
+            apartment: demo.apartment,
+            proposal: pda.proposal(demo.apartment, next),
+            vault: demo.vault,
+            proposerFlat: pda.flat(demo.apartment, flatNo),
+          })
+          .instruction();
+        return sendSponsored([...(await proposalRentRefund(w.publicKey)), ix], w);
+      },
+      `Wallet change for flat ${flatNo} proposed. It takes effect once ${state.threshold} of ${state.totalFlats} flats approve and the manager executes it.`,
+    );
+  }
+
   async function createPayment(args: {
     recipient: PublicKey;
     amountKurus: number;
@@ -757,6 +828,7 @@ export default function Dashboard() {
                 onOpenPicker={() => openPicker(null)}
               />
               <Kpis state={state} />
+              <VaultFlatsCard state={state} demo={demo} me={wallet?.publicKey ?? null} />
               {transactions()}
             </>
           )}
@@ -788,6 +860,7 @@ export default function Dashboard() {
               />
               <GuideCard state={state} role={role} demoAccounts={demoAccounts} onConnect={connectAs} />
               <Kpis state={state} />
+              <VaultFlatsCard state={state} demo={demo} me={wallet?.publicKey ?? null} />
               <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
                 <div className="min-w-0 space-y-6">
                   {proposalsList("manager")}
@@ -828,6 +901,7 @@ export default function Dashboard() {
               />
               <GuideCard state={state} role={role} demoAccounts={demoAccounts} onConnect={connectAs} />
               <Kpis state={state} />
+              <VaultFlatsCard state={state} demo={demo} me={wallet?.publicKey ?? null} />
               <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
                 <div className="min-w-0 space-y-6">{proposalsList("resident")}</div>
                 <div className="min-w-0 space-y-6">
@@ -837,6 +911,7 @@ export default function Dashboard() {
                     busy={busy}
                     onPay={payDues}
                   />
+                  <ChangeWalletCard state={state} flatNo={role} busy={busy} onPropose={proposeWalletChange} />
                   {transactions()}
                 </div>
               </div>
@@ -1313,9 +1388,9 @@ function TransactionsCard(props: {
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium text-slate-900">{what}</span>
-                    <span className="block truncate text-xs text-slate-500">
-                      {t.time ? fmtDate(t.time) : "-"}
-                      {detail ? ` · ${detail}` : ""}
+                    <span className="flex items-center gap-1 truncate text-xs text-slate-500">
+                      {detail ? <span className="truncate">{detail}</span> : <span>View on Solana Explorer</span>}
+                      <Icon name="external" className="h-3 w-3 shrink-0 text-slate-400" />
                     </span>
                   </span>
                   <span
@@ -1330,6 +1405,189 @@ function TransactionsCard(props: {
           })}
         </ul>
       )}
+    </Card>
+  );
+}
+
+/** Short address that links to Solana Explorer. */
+function AddressLink({ address, label }: { address: PublicKey; label?: string }) {
+  return (
+    <a
+      href={explorerAddress(address.toBase58())}
+      target="_blank"
+      rel="noreferrer"
+      title={`${address.toBase58()} on Solana Explorer`}
+      className="inline-flex items-center gap-1 font-mono text-[13px] text-slate-700 underline decoration-slate-300 underline-offset-2 hover:text-emerald-700 hover:decoration-emerald-600"
+    >
+      {label ?? shortAddress(address)}
+      <Icon name="external" className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+    </a>
+  );
+}
+
+/**
+ * The building on-chain: the shared vault (a program-owned account) and every flat with the wallet
+ * registered to it in the contract and what it has paid into the vault.
+ */
+function VaultFlatsCard({ state, demo, me }: { state: ChainState; demo: Demo; me: PublicKey | null }) {
+  const paid = state.flats.reduce((s, f) => s + f.totalPaid, 0);
+  const pending = (flatNo: number) =>
+    state.proposals.find((p) => p.status === "active" && p.kind.type === "changeWallet" && p.kind.flatNo === flatNo);
+  return (
+    <Card>
+      <CardHeader
+        icon="vault"
+        tone="emerald"
+        title="Shared vault and flats"
+        subtitle="Every flat's dues go into one vault on Solana. Each flat is bound to its own wallet in the contract."
+      />
+      <div className="grid gap-px bg-slate-100 md:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
+        <div className="bg-white p-5">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Vault balance</p>
+          <p className="mt-1 text-3xl font-semibold tracking-tight tabular-nums text-slate-900">{formatTry(state.vault)}</p>
+          <dl className="mt-4 space-y-2 text-sm">
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-slate-500">Vault address</dt>
+              <dd>
+                <AddressLink address={demo.vault} />
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-slate-500">Owner</dt>
+              <dd className="text-right font-medium text-slate-800">The program (PDA)</dd>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-slate-500">Program</dt>
+              <dd>
+                <AddressLink address={PROGRAM_ID} />
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-slate-500">Dues paid in</dt>
+              <dd className="font-medium tabular-nums text-slate-800">{formatTry(paid)}</dd>
+            </div>
+          </dl>
+          <p className="mt-4 flex items-start gap-2 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900 ring-1 ring-inset ring-emerald-100">
+            <Icon name="lock" className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              This vault belongs to the program, not to a person. Money can only leave it after{" "}
+              <b>
+                {state.threshold} of {state.totalFlats} flats
+              </b>{" "}
+              approve a payment.
+            </span>
+          </p>
+        </div>
+        <div className="overflow-x-auto bg-white">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-slate-100 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <th className="px-5 py-3">Flat</th>
+                <th className="px-3 py-3">Wallet (on-chain owner)</th>
+                <th className="px-5 py-3 text-right">Paid into vault</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {state.flats.map((f) => {
+                const mine = !!me && f.owner.equals(me);
+                const change = pending(f.no);
+                return (
+                  <tr key={f.no} className={mine ? "bg-emerald-50/50" : undefined}>
+                    <td className="whitespace-nowrap px-5 py-3">
+                      <span className="inline-flex items-center gap-2 font-semibold text-slate-900">
+                        <span className="grid h-7 w-7 place-items-center rounded-lg bg-slate-100 text-xs tabular-nums text-slate-700">
+                          {f.no}
+                        </span>
+                        Flat {f.no}
+                        {mine && <Badge tone="emerald">You</Badge>}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3">
+                      <AddressLink address={f.owner} />
+                      {change && change.kind.type === "changeWallet" && (
+                        <span className="mt-1 block text-xs text-amber-700">
+                          Change to {shortAddress(change.kind.newOwner)} proposed (#{change.id})
+                        </span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-5 py-3 text-right font-medium tabular-nums text-slate-900">
+                      {formatTry(f.totalPaid)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+/** A flat owner registers a new wallet for their flat, through an on-chain ChangeWallet proposal. */
+function ChangeWalletCard(props: {
+  state: ChainState;
+  flatNo: number;
+  busy: string | null;
+  onPropose: (newOwner: PublicKey) => Promise<boolean | undefined>;
+}) {
+  const { state, flatNo, busy, onPropose } = props;
+  const [address, setAddress] = useState("");
+  const current = state.flats.find((f) => f.no === flatNo)?.owner;
+  const open = state.proposals.find(
+    (p) => p.status === "active" && p.kind.type === "changeWallet" && p.kind.flatNo === flatNo,
+  );
+  let target: PublicKey | null = null;
+  let error = "";
+  if (address.trim()) {
+    try {
+      target = new PublicKey(address.trim());
+      if (current && target.equals(current)) error = "That is already this flat's wallet.";
+    } catch {
+      error = "That is not a valid Solana address.";
+    }
+  }
+  return (
+    <Card>
+      <CardHeader icon="wallet" tone="violet" title="Change my wallet" subtitle={`Bind flat ${flatNo} to another wallet`} />
+      <div className="space-y-3 p-5">
+        <p className="text-sm text-slate-600">
+          Paste the wallet you want to use (e.g. your Phantom address). The contract records it as a{" "}
+          <b>ChangeWallet</b> proposal; it takes effect after {state.threshold} of {state.totalFlats} flats approve, so a
+          stolen key can&apos;t quietly take a flat over.
+        </p>
+        {open && open.kind.type === "changeWallet" ? (
+          <p className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-inset ring-amber-200">
+            <Icon name="clock" className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              Proposal #{open.id} to switch to <span className="font-mono">{shortAddress(open.kind.newOwner)}</span> is
+              open: {open.yes} of {state.threshold} approvals.
+            </span>
+          </p>
+        ) : (
+          <>
+            <input
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder="New wallet address"
+              spellCheck={false}
+              className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20"
+            />
+            {error && <p className="text-xs font-medium text-red-700">{error}</p>}
+            <Button
+              variant="secondary"
+              icon="wallet"
+              className="w-full"
+              disabled={!!busy || !target || !!error}
+              onClick={async () => {
+                if (target && (await onPropose(target))) setAddress("");
+              }}
+            >
+              Propose wallet change
+            </Button>
+          </>
+        )}
+      </div>
     </Card>
   );
 }
@@ -1905,7 +2163,9 @@ function ProposalsList(props: {
         {formatTry(p.kind.amount)} → {supplierName(p.kind.recipient)}
       </>
     ) : p.kind.type === "changeWallet" ? (
-      <>Change the account of flat {p.kind.flatNo}</>
+      <>
+        Flat {p.kind.flatNo}: new wallet <span className="font-mono">{shortAddress(p.kind.newOwner)}</span>
+      </>
     ) : (
       <>Change the manager</>
     );

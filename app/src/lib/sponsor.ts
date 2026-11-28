@@ -51,6 +51,19 @@ export async function voteRentRefund(voter: PublicKey): Promise<TransactionInstr
   return [SystemProgram.transfer({ fromPubkey: payer, toPubkey: voter, lamports })];
 }
 
+const PROPOSAL_SPACE = 387; // 8 + Proposal::INIT_SPACE
+
+/**
+ * A flat owner proposing a wallet change pays the proposal account's rent (program rule). When
+ * sponsored, this instruction (placed right before create_proposal) refunds exactly that rent.
+ */
+export async function proposalRentRefund(proposer: PublicKey): Promise<TransactionInstruction[]> {
+  const payer = await sponsorPublicKey();
+  if (!payer) return [];
+  const lamports = await connection.getMinimumBalanceForRentExemption(PROPOSAL_SPACE);
+  return [SystemProgram.transfer({ fromPubkey: payer, toPubkey: proposer, lamports })];
+}
+
 /**
  * Builds a transaction from `ixs`, has `signer` (the user's wallet) and any `extra` keypairs sign
  * it, and sends it with the sponsor paying the fee. Returns the signature.

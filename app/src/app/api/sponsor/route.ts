@@ -22,20 +22,25 @@ import { bs58encode, clientIp, landed, rateLimiter, serverConnection, sponsor } 
  *  - every other instruction belongs to the token, associated-token or compute-budget programs
  *    (or Phantom's Lighthouse guard instructions);
  *  - the sponsor's address appears in no instruction at all, except one System transfer that
- *    refunds exactly a vote record's rent to the voter, immediately followed by that voter's vote
- *    (the program makes the voter pay that rent; the refund makes the vote free for them).
+ *    refunds exactly the rent the program makes the user pay, immediately followed by the
+ *    instruction that spends it: a vote record (cast_vote by that voter) or a wallet-change
+ *    proposal (create_proposal of kind ChangeWallet by that proposer). Those accounts are never
+ *    closed, so the rent cannot be recovered and the refund cannot be farmed.
  */
 
 const PROGRAM_ID = new PublicKey(idl.address);
 const LIGHTHOUSE_ID = new PublicKey("L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95");
 const VOTE_RECORD_SPACE = 8 + 32 + 2 + 32 + 1 + 8 + 1; // see VoteRecord in anchor/.../state.rs
+const PROPOSAL_SPACE = 387; // 8 + Proposal::INIT_SPACE (checked against accounts on devnet)
+const CHANGE_WALLET_VARIANT = 1; // ProposalKind::ChangeWallet
 
 const disc = (name: string) => Buffer.from(idl.instructions.find((i) => i.name === name)!.discriminator);
 const SPONSORED = ["pay_dues", "create_proposal", "cast_vote", "execute_proposal", "cancel_proposal"].map(disc);
 const CAST_VOTE = disc("cast_vote");
+const CREATE_PROPOSAL = disc("create_proposal");
 
 const limited = rateLimiter(120);
-let voteRent: number | null = null;
+let rents: { vote: number; proposal: number } | null = null;
 
 export async function GET() {
   const kp = sponsor();
@@ -47,7 +52,7 @@ function startsWith(data: Buffer, prefix: Buffer) {
 }
 
 /** Returns a reason when the transaction must not be sponsored, or null when it is fine. */
-function reject(tx: Transaction, payer: PublicKey, rent: number): string | null {
+function reject(tx: Transaction, payer: PublicKey, rent: { vote: number; proposal: number }): string | null {
   if (!tx.feePayer?.equals(payer)) return "The fee payer must be the sponsor.";
   const ixs: TransactionInstruction[] = tx.instructions;
   if (ixs.length === 0 || ixs.length > 8) return "Unexpected number of instructions.";
@@ -58,21 +63,25 @@ function reject(tx: Transaction, payer: PublicKey, rent: number): string | null 
   for (let i = 0; i < ixs.length; i++) {
     const ix = ixs[i];
     if (ix.programId.equals(SystemProgram.programId)) {
-      // The only allowed System instruction: sponsor -> voter, exactly the vote record's rent,
-      // followed by that voter's cast_vote.
+      // The only allowed System instruction: a rent refund from the sponsor to the signer of the
+      // very next instruction, which must spend exactly that rent (see the header comment).
       let ok = false;
       try {
         if (SystemInstruction.decodeInstructionType(ix) === "Transfer") {
           const t = SystemInstruction.decodeTransfer(ix);
           const next = ixs[i + 1];
-          ok =
-            t.fromPubkey.equals(payer) &&
-            Number(t.lamports) === rent &&
+          const spender =
             !!next &&
             next.programId.equals(PROGRAM_ID) &&
-            startsWith(next.data, CAST_VOTE) &&
-            next.keys[0]?.pubkey.equals(t.toPubkey) &&
-            next.keys[0]?.isSigner;
+            !!next.keys[0]?.pubkey.equals(t.toPubkey) &&
+            !!next.keys[0]?.isSigner;
+          const isVote = spender && startsWith(next.data, CAST_VOTE) && Number(t.lamports) === rent.vote;
+          const isWalletChange =
+            spender &&
+            startsWith(next.data, CREATE_PROPOSAL) &&
+            next.data[8] === CHANGE_WALLET_VARIANT &&
+            Number(t.lamports) === rent.proposal;
+          ok = t.fromPubkey.equals(payer) && (isVote || isWalletChange);
         }
       } catch {
         ok = false;
@@ -111,8 +120,13 @@ export async function POST(request: Request) {
   }
 
   const connection = serverConnection();
-  if (voteRent === null) voteRent = await connection.getMinimumBalanceForRentExemption(VOTE_RECORD_SPACE);
-  const why = reject(tx, kp.publicKey, voteRent);
+  if (rents === null) {
+    rents = {
+      vote: await connection.getMinimumBalanceForRentExemption(VOTE_RECORD_SPACE),
+      proposal: await connection.getMinimumBalanceForRentExemption(PROPOSAL_SPACE),
+    };
+  }
+  const why = reject(tx, kp.publicKey, rents);
   if (why) return Response.json({ error: `Not sponsored: ${why}` }, { status: 400 });
 
   tx.partialSign(kp);
