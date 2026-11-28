@@ -25,10 +25,18 @@ import {
   short,
   tokenBalance,
 } from "@/lib/solana";
-import { Demo, FLAT_COUNT, SUPPLIER_CATEGORIES, clearDemo, loadDemo, setupDemo } from "@/lib/demo";
+import { Demo, FLAT_COUNT, SUPPLIER_CATEGORIES, SUPPLIER_TAX_IDS, clearDemo, loadDemo, setupDemo } from "@/lib/demo";
 import Logo from "./Logo";
 import { makeSampleReceipt } from "@/lib/sampleReceipt";
-import { Check, EInvoice, checkEInvoice, decodeQrFromImage, parseEInvoiceQr, summarize } from "@/lib/einvoice";
+import {
+  Check,
+  EInvoice,
+  blockingFailures,
+  checkEInvoice,
+  decodeQrFromImage,
+  parseEInvoiceQr,
+  summarize,
+} from "@/lib/einvoice";
 import {
   CATEGORY_LABELS,
   ReceiptInfo,
@@ -869,7 +877,16 @@ function NewPaymentCard(props: {
   const recipientSupplier = demo.suppliers.find((s) => s.keypair.publicKey.toBase58() === recipient);
   const recipientMismatch =
     !!ai && !!recipientSupplier && !(SUPPLIER_CATEGORIES[recipientSupplier.name] ?? []).includes(ai.category);
-  const checks = einv ? checkEInvoice(einv, { amountTry: amountKurus / KURUS, usedIn: ettnUsedIn }) : [];
+  const payeeName = recipientSupplier?.name ?? "The manager";
+  const checks = einv
+    ? checkEInvoice(einv, {
+        amountTry: amountKurus / KURUS,
+        usedIn: ettnUsedIn,
+        payeeTaxId: recipientSupplier ? (SUPPLIER_TAX_IDS[recipientSupplier.name] ?? null) : null,
+        payeeName,
+      })
+    : [];
+  const blocked = blockingFailures(checks);
 
   /** Normalises the photo into the canonical receipt file; returns that file. */
   async function onFile(raw: File | null): Promise<File | null> {
@@ -897,7 +914,7 @@ function NewPaymentCard(props: {
   }
 
   async function loadSample(kind: "genuine" | "fake" = "genuine") {
-    const s = await makeSampleReceipt(kind);
+    const s = await makeSampleReceipt(kind, SUPPLIER_TAX_IDS[demo.suppliers[0].name]);
     const f = await onFile(s.file);
     // Pre-fill from what is printed, so the flow also works without AI; AI reading overwrites it.
     setAmount(String(s.totalTry));
@@ -1058,7 +1075,7 @@ function NewPaymentCard(props: {
             >
               {demo.suppliers.map((s) => (
                 <option key={s.name} value={s.keypair.publicKey.toBase58()}>
-                  {s.name} ({short(s.keypair.publicKey)})
+                  {s.name} · VKN {SUPPLIER_TAX_IDS[s.name] ?? "none"} ({short(s.keypair.publicKey)})
                 </option>
               ))}
               <option value={demo.manager.publicKey.toBase58()}>Manager (themselves)</option>
@@ -1090,12 +1107,17 @@ function NewPaymentCard(props: {
 
           <button
             onClick={submit}
-            disabled={!!busy || !hash || !amountKurus || tooMuch || descBytes > 200 || duplicate || ettnUsedIn !== undefined || contentUsedIn !== undefined}
+            disabled={!!busy || !hash || !amountKurus || tooMuch || descBytes > 200 || duplicate || contentUsedIn !== undefined || blocked.length > 0}
             className="rounded-xl bg-emerald-700 px-5 py-2.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
           >
             Open proposal for voting
           </button>
           {!hash && <p className="text-xs text-slate-400">A receipt is required to open a payment proposal.</p>}
+          {blocked.length > 0 && (
+            <p className="text-xs font-medium text-red-700">
+              Blocked: {blocked.map((c) => c.detail).join(" · ")}
+            </p>
+          )}
         </div>
       </div>
     </section>
@@ -1212,10 +1234,20 @@ function ProposalsList(props: {
           const einv = ver?.status === "verified" ? ver.einv : null;
           const firstUse = einv ? ettnFirstUse[einv.ettn] : undefined;
           const ettnDuplicateOf = firstUse !== undefined && firstUse < p.id ? firstUse : undefined;
+          const payeeName = p.kind.type === "payment" ? supplierName(p.kind.recipient) : "";
+          const payeeTaxId =
+            p.kind.type === "payment" ? (SUPPLIER_TAX_IDS[payeeName] ?? null) : undefined;
           const proposalChecks =
             einv && p.kind.type === "payment"
-              ? checkEInvoice(einv, { amountTry: p.kind.amount / KURUS, usedIn: ettnDuplicateOf })
+              ? checkEInvoice(einv, {
+                  amountTry: p.kind.amount / KURUS,
+                  usedIn: ettnDuplicateOf,
+                  payeeTaxId,
+                  payeeName,
+                })
               : null;
+          // A verified receipt file without an e-invoice QR can't be checked automatically.
+          const unverified = p.kind.type === "payment" && ver?.status === "verified" && !einv;
           const contentKey = receiptContentKey(stored?.info);
           const contentFirst = contentKey ? contentFirstUse[contentKey] : undefined;
           const contentDuplicateOf = contentFirst !== undefined && contentFirst < p.id ? contentFirst : undefined;
@@ -1234,7 +1266,8 @@ function ProposalsList(props: {
             !!duplicateOf ||
             ettnDuplicateOf !== undefined ||
             contentDuplicateOf !== undefined ||
-            ver?.status === "mismatch";
+            ver?.status === "mismatch" ||
+            (proposalChecks ? blockingFailures(proposalChecks).length > 0 : false);
           return (
             <article key={p.address.toBase58()} className="rounded-xl border border-slate-200 p-4">
               <div className="flex flex-wrap items-start gap-4">
@@ -1250,6 +1283,7 @@ function ProposalsList(props: {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-semibold text-slate-400">#{p.id}</span>
                     <StatusBadge status={p.status} passed={passed} expired={expired} />
+                    {unverified && <UnverifiedTag />}
                   </div>
                   <h3 className="mt-1 font-semibold">
                     {p.kind.type === "payment" && (
@@ -1371,10 +1405,13 @@ function EInvoicePanel({
     return <p className="rounded-lg bg-slate-100 p-3 text-sm text-slate-600">Looking for the e-invoice QR code…</p>;
   if (state === "none" || !einv)
     return (
-      <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-        ⚠ No e-Arşiv / e-Fatura QR code found. The receipt can&apos;t be checked automatically; residents will see this
-        warning when voting.
-      </p>
+      <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+        <UnverifiedTag />
+        <p className="mt-1">
+          No e-Arşiv / e-Fatura QR code found, so the seller, amount and invoice can&apos;t be checked. Residents will see
+          this receipt marked <b>Unverified</b> when they vote.
+        </p>
+      </div>
     );
   const overall = summarize(checks);
   const box =
@@ -1410,10 +1447,26 @@ function EInvoicePanel({
   );
 }
 
+/** Red label for receipts without an e-invoice QR code. */
+function UnverifiedTag() {
+  return (
+    <span
+      className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-semibold text-white"
+      title="No e-invoice QR code: seller, amount and invoice can't be checked automatically"
+    >
+      Unverified receipt
+    </span>
+  );
+}
+
 /** Compact e-invoice verdict shown to voters on each payment proposal. */
 function EInvoiceBadge({ checks }: { checks: Check[] | null }) {
   if (!checks)
-    return <p className="mt-1 text-xs font-medium text-amber-800">⚠ No e-invoice QR code: check this receipt carefully.</p>;
+    return (
+      <p className="mt-1 text-xs font-medium text-red-700">
+        No e-invoice QR code: seller, amount and invoice can&apos;t be checked. Look at the receipt carefully.
+      </p>
+    );
   const overall = summarize(checks);
   const bad = checks.filter((c) => c.status !== "ok");
   return (

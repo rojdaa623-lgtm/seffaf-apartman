@@ -38,6 +38,18 @@ export const SUPPLIER_CATEGORIES: Record<string, string[]> = {
   "Electrical Works": ["electricity"],
 };
 
+/**
+ * Registered tax ids (VKN) of the demo suppliers. A payment can only go to a supplier whose
+ * registered VKN matches the seller VKN in the invoice's e-Arşiv QR code.
+ * In the demo this registry lives in the app; in production it would be an on-chain list
+ * of approved suppliers that the flats vote on.
+ */
+export const SUPPLIER_TAX_IDS: Record<string, string> = {
+  "Elevator Maintenance Ltd.": "4812036575",
+  "Cleaning Services": "6135079247",
+  "Electrical Works": "7291483067",
+};
+
 export type Demo = {
   manager: Keypair;
   residents: Keypair[]; // residents[i] -> flat i+1

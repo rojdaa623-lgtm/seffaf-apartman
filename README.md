@@ -172,13 +172,14 @@ Every Turkish e-invoice (*e-Arşiv / e-Fatura*) carries a QR code whose JSON pay
 |---|---|
 | QR present and parseable | handwritten or made-up receipts |
 | Seller VKN / TCKN passes the official checksum | invented tax numbers |
+| **Seller VKN = registered VKN of the chosen payee** (blocks) | paying a different company than the one on the invoice, or the manager |
 | Invoice number format, year matches the date | edited invoice data |
 | ETTN (invoice UUID) not used by an earlier proposal | **the same invoice re-photographed** (a new photo has a new hash, but the same ETTN) |
 | Date not in the future, not older than 60 days | stale or post-dated receipts |
 | Subtotal + VAT = total | tampered totals |
-| QR payable amount = requested amount | asking for more than the invoice says |
+| Requested amount ≤ QR payable amount (**blocks** if more; less is shown as a partial payment) | asking for more than the invoice says |
 
-A reused ETTN blocks the proposal in the UI and disables *Approve* for voters. The demo includes a genuine sample invoice and a tampered one to show both outcomes. These checks are offline consistency checks, **not** an official confirmation: querying GİB needs an authorised integration (roadmap).
+A seller/payee mismatch, an amount above the invoice or a reused ETTN blocks the proposal in the UI and disables *Approve* for voters. A receipt without an e-invoice QR is labelled **Unverified receipt** in red, for the manager and for every voter. Supplier tax ids come from a supplier registry (in the demo, in the app; in production, an on-chain list the flats approve). The demo includes a genuine sample invoice and a tampered one to show both outcomes. These checks are offline consistency checks, **not** an official confirmation: querying GİB needs an authorised integration (roadmap).
 
 **Privacy (KVKK):** no names go on-chain. Only the receipt's SHA-256 is on-chain; the receipt file and the AI reading live off-chain in Neon, keyed by that hash. The server stores a file only if its SHA-256 matches, and every voter's browser re-hashes it, so a receipt can't be silently replaced.
 

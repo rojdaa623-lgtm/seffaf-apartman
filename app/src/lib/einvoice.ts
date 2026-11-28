@@ -30,7 +30,13 @@ export type EInvoice = {
 };
 
 export type CheckStatus = "ok" | "warn" | "fail";
-export type Check = { label: string; status: CheckStatus; detail: string };
+export type Check = {
+  label: string;
+  status: CheckStatus;
+  detail: string;
+  /** A failed blocking check stops the proposal from being opened or approved. */
+  blocking?: boolean;
+};
 
 // ---------------------------------------------------------------------------
 // Tax id checksums (public algorithms)
@@ -157,7 +163,14 @@ const close = (a: number, b: number) => Math.abs(a - b) < 0.011;
  */
 export function checkEInvoice(
   e: EInvoice,
-  opts: { amountTry: number; usedIn?: number; today?: Date },
+  opts: {
+    amountTry: number;
+    usedIn?: number;
+    /** Registered VKN of the chosen payee; null if the payee has none (e.g. the manager). */
+    payeeTaxId?: string | null;
+    payeeName?: string;
+    today?: Date;
+  },
 ): Check[] {
   const checks: Check[] = [];
   const today = opts.today ?? new Date();
@@ -173,6 +186,27 @@ export function checkEInvoice(
       ? { label: "Seller tax id", status: "ok", detail: `${e.sellerId} passes the official checksum` }
       : { label: "Seller tax id", status: "fail", detail: e.sellerId ? `${e.sellerId} is not a valid VKN/TCKN` : "Missing" },
   );
+
+  if (opts.payeeTaxId !== undefined) {
+    const payee = opts.payeeName ?? "the payee";
+    checks.push(
+      opts.payeeTaxId === null
+        ? {
+            label: "Seller = payee",
+            status: "fail",
+            blocking: true,
+            detail: `${payee} has no registered tax id, so it can't be the seller on this invoice`,
+          }
+        : opts.payeeTaxId === e.sellerId
+          ? { label: "Seller = payee", status: "ok", detail: `Invoice seller ${e.sellerId} is ${payee}` }
+          : {
+              label: "Seller = payee",
+              status: "fail",
+              blocking: true,
+              detail: `Invoice seller is ${e.sellerId || "unknown"}, but ${payee} is registered as ${opts.payeeTaxId}`,
+            },
+    );
+  }
 
   const numOk = /^[A-Z0-9]{3}\d{4}\d{9}$/.test(e.number);
   const numYearOk = numOk && e.date.startsWith(e.number.slice(3, 7));
@@ -193,6 +227,7 @@ export function checkEInvoice(
     checks.push({
       label: "ETTN (invoice UUID)",
       status: "fail",
+      blocking: true,
       detail: `This invoice was already used in proposal #${opts.usedIn}, even if the photo is different`,
     });
   } else {
@@ -236,15 +271,28 @@ export function checkEInvoice(
     checks.push({ label: "Amount matches", status: "warn", detail: "The QR has no payable amount" });
   } else if (!opts.amountTry) {
     checks.push({ label: "Amount matches", status: "warn", detail: `Invoice says ${tl(due)}; enter the amount` });
+  } else if (close(due, opts.amountTry)) {
+    checks.push({ label: "Amount matches", status: "ok", detail: `Requested ${tl(opts.amountTry)} = invoice ${tl(due)}` });
+  } else if (opts.amountTry > due) {
+    checks.push({
+      label: "Amount matches",
+      status: "fail",
+      blocking: true,
+      detail: `Requested ${tl(opts.amountTry)} is more than the invoice total ${tl(due)}`,
+    });
   } else {
-    checks.push(
-      close(due, opts.amountTry)
-        ? { label: "Amount matches", status: "ok", detail: `Requested ${tl(opts.amountTry)} = invoice ${tl(due)}` }
-        : { label: "Amount matches", status: "fail", detail: `Requested ${tl(opts.amountTry)}, but the invoice says ${tl(due)}` },
-    );
+    checks.push({
+      label: "Amount matches",
+      status: "warn",
+      detail: `Requested ${tl(opts.amountTry)} is less than the invoice total ${tl(due)} (partial payment)`,
+    });
   }
 
   return checks;
+}
+
+export function blockingFailures(checks: Check[]): Check[] {
+  return checks.filter((c) => c.blocking && c.status === "fail");
 }
 
 export function summarize(checks: Check[]): CheckStatus {

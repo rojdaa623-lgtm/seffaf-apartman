@@ -32,7 +32,11 @@ function validVkn(): string {
   return first9 + vknCheckDigit(first9);
 }
 
-export async function makeSampleReceipt(kind: "genuine" | "fake" = "genuine"): Promise<SampleReceipt> {
+export async function makeSampleReceipt(
+  kind: "genuine" | "fake" = "genuine",
+  /** Registered VKN of the elevator company, printed as the seller on the genuine invoice. */
+  sellerTaxId?: string,
+): Promise<SampleReceipt> {
   const W = 600;
   const H = 900;
   const canvas = document.createElement("canvas");
@@ -45,7 +49,7 @@ export async function makeSampleReceipt(kind: "genuine" | "fake" = "genuine"): P
   const date = `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
   const invoiceNo = `EAR${iso.slice(0, 4)}${randomDigits(9)}`;
   const ettn = crypto.randomUUID();
-  const sellerVkn = validVkn();
+  const sellerVkn = sellerTaxId ?? validVkn();
   const vendor = "ASANSÖR BAKIM LTD. ŞTİ.";
   const items: [string, number][] = [
     ["Aylık asansör periyodik bakımı", 1000],
