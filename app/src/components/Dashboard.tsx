@@ -861,7 +861,7 @@ function NewPaymentCard(props: {
       ? proposals.find(
           (p) =>
             p.kind.type === "payment" &&
-            p.status !== "cancelled" &&
+            p.status === "active" &&
             p.kind.amount === amountKurus &&
             p.kind.recipient.toBase58() === recipient,
         )
@@ -1225,7 +1225,7 @@ function ProposalsList(props: {
                 (q) =>
                   q.kind.type === "payment" &&
                   q.id < p.id &&
-                  q.status !== "cancelled" &&
+                  q.status === "active" &&
                   q.kind.amount === pay.amount &&
                   q.kind.recipient.equals(pay.recipient),
               )
@@ -1285,7 +1285,9 @@ function ProposalsList(props: {
                       ⚠ AI warning: {w}
                     </p>
                   ))}
-                  {p.kind.type === "payment" && <ReceiptVerification ver={ver} hash={p.receiptHash} />}
+                  {p.kind.type === "payment" && (
+                    <ReceiptVerification ver={ver} hash={p.receiptHash} active={p.status === "active"} />
+                  )}
                   {p.kind.type === "payment" && ver?.status === "verified" && <EInvoiceBadge checks={proposalChecks} />}
                 </div>
 
@@ -1432,7 +1434,7 @@ function EInvoiceBadge({ checks }: { checks: Check[] | null }) {
 }
 
 /** Shows whether this browser verified the proposal's receipt file against the on-chain hash. */
-function ReceiptVerification({ ver, hash }: { ver?: VerifiedReceipt; hash: string }) {
+function ReceiptVerification({ ver, hash, active }: { ver?: VerifiedReceipt; hash: string; active: boolean }) {
   const fingerprint = <span className="font-mono text-[10px] text-slate-400">SHA-256 {hash.slice(0, 16)}…</span>;
   if (!ver)
     return <p className="mt-1 text-xs text-slate-500">Verifying the receipt file against the on-chain fingerprint… {fingerprint}</p>;
@@ -1455,7 +1457,8 @@ function ReceiptVerification({ ver, hash }: { ver?: VerifiedReceipt; hash: strin
     );
   return (
     <p className="mt-1 text-xs font-medium text-amber-800">
-      ⚠ The receipt file isn&apos;t available, so it can&apos;t be verified. Ask for it before approving. {fingerprint}
+      ⚠ The receipt file isn&apos;t available, so it can&apos;t be verified.{active ? " Ask for it before approving." : ""}{" "}
+      {fingerprint}
     </p>
   );
 }
