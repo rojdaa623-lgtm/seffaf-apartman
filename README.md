@@ -45,7 +45,7 @@ Turkey has millions of apartment buildings run by a volunteer or paid manager (*
 
  Receipt photo ──▶ /api/receipt (Claude vision) ──▶ structured JSON + warnings
               └──▶ SHA-256 hash ──▶ stored on-chain in the Proposal
-                              └──▶ thumbnail + AI summary in Neon, keyed by hash
+                              └──▶ receipt file (accepted only if its SHA-256 matches) + server-written AI reading in Neon
 ```
 
 ### Repository layout
@@ -58,7 +58,8 @@ anchor/programs/seffaf_apartman/   Solana program (Rust, Anchor 1.2.2)
 app/                               Next.js 16 web app
   src/app/page.tsx                 landing page (problem, how it works, security, FAQ)
   src/components/Dashboard.tsx     live demo (/demo): role switcher, guided steps, proposals, votes, log
-  src/lib/sampleReceipt.ts         generates a sample e-Arşiv receipt so anyone can try the flow
+  src/lib/sampleReceipt.ts         generates genuine and tampered sample e-Arşiv receipts (real QR codes)
+  src/lib/einvoice.ts              e-invoice QR decoding and checks (VKN/TCKN checksum, totals, ETTN reuse)
   src/lib/solana.ts, demo.ts       client, PDAs, one-click demo setup
   src/app/api/receipt/             AI receipt reading (Claude vision, structured output)
   src/app/api/receipts/            off-chain receipt store (Neon Postgres)
@@ -113,8 +114,9 @@ scripts/dev.sh                     local validator (program preloaded) + dev ser
 | One flat votes twice | `VoteRecord` PDA per (proposal, flat) | `same_flat_cannot_vote_twice` |
 | Voting for someone else's flat | Signer must equal `flat.owner` | `cannot_vote_for_someone_elses_flat` |
 | Spending without a receipt | `Payment` requires non-zero `receipt_hash` | `payment_proposal_without_receipt_is_rejected` |
-| Receipt swapped after approval | SHA-256 of the image is stored on-chain at proposal time; anyone can hash the original and compare | — |
-| Same receipt submitted twice | The app blocks a receipt whose hash was already used, and flags a duplicate proposal with approval disabled. **Known gap:** the program itself does not yet enforce hash uniqueness, and a re-photographed receipt has a new hash. Planned: a receipt PDA seeded by the hash, and e-Arşiv QR / invoice-number (ETTN) checks | — |
+| Receipt swapped after approval | SHA-256 of the receipt file is stored on-chain; the server only accepts a file with that hash; every voter's browser downloads and re-hashes it, and approval is blocked on a mismatch | — |
+| Same receipt submitted twice | The app blocks a reused image hash, a reused e-invoice ETTN, and (with AI) the same printed receipt number + date + total, which catches re-photographed receipts; without AI it warns when an open proposal already asks the same amount for the same recipient. Approval is disabled on confirmed duplicates. **Known gap:** the program itself does not yet enforce uniqueness, and receipts without an e-invoice QR can only be compared by image hash. Planned: a receipt PDA seeded by the ETTN/hash | — |
+| Fake or altered receipt | e-Arşiv QR checks: tax-id checksum, totals, date, invoice number, requested amount vs. invoice; AI warnings. Not yet confirmed with GİB | — |
 | Overspending / two proposals draining the vault | Balance check at create **and** execute | `payment_fails_if_vault_is_short_at_execution` |
 | Old wallet keeps voting after a lost phone | `ChangeWallet` via vote; old key rejected afterwards | `wallet_change_requires_vote` |
 
@@ -162,7 +164,23 @@ dues_payment_is_recorded_on_flat
 
 The model is instructed to never present a guess as fact. The AI **assists** residents; it does not decide — the vote does. If no API key is configured, the UI falls back to manual entry.
 
-**Privacy (KVKK):** no names go on-chain. Only the receipt's SHA-256 is on-chain; the thumbnail and AI summary live off-chain in Neon, keyed by that hash (first write wins, so a receipt can't be silently replaced).
+### e-Invoice QR verification (works without AI)
+
+Every Turkish e-invoice (*e-Arşiv / e-Fatura*) carries a QR code whose JSON payload is defined by the Revenue Administration (GİB). The app decodes it in the browser (`app/src/lib/einvoice.ts`, jsQR) and runs offline checks, shown to the manager and again to every voter:
+
+| Check | Catches |
+|---|---|
+| QR present and parseable | handwritten or made-up receipts |
+| Seller VKN / TCKN passes the official checksum | invented tax numbers |
+| Invoice number format, year matches the date | edited invoice data |
+| ETTN (invoice UUID) not used by an earlier proposal | **the same invoice re-photographed** (a new photo has a new hash, but the same ETTN) |
+| Date not in the future, not older than 60 days | stale or post-dated receipts |
+| Subtotal + VAT = total | tampered totals |
+| QR payable amount = requested amount | asking for more than the invoice says |
+
+A reused ETTN blocks the proposal in the UI and disables *Approve* for voters. The demo includes a genuine sample invoice and a tampered one to show both outcomes. These checks are offline consistency checks, **not** an official confirmation: querying GİB needs an authorised integration (roadmap).
+
+**Privacy (KVKK):** no names go on-chain. Only the receipt's SHA-256 is on-chain; the receipt file and the AI reading live off-chain in Neon, keyed by that hash. The server stores a file only if its SHA-256 matches, and every voter's browser re-hashes it, so a receipt can't be silently replaced.
 
 ---
 
@@ -189,7 +207,7 @@ Environment variables (see `.env.example`):
 | `NEXT_PUBLIC_SOLANA_RPC_URL` | `http://localhost:8899` or `https://api.devnet.solana.com` |
 | `ANTHROPIC_API_KEY`, `AI_MODEL` | receipt reading (optional — manual entry otherwise) |
 | `SPONSOR_SECRET_KEY` | devnet-only wallet that funds demo accounts with SOL |
-| `DATABASE_URL` | Neon Postgres for receipt thumbnails (optional) |
+| `DATABASE_URL` | Neon Postgres for receipt files and AI readings (optional; falls back to browser storage) |
 
 ## Demo flow (≈3 min)
 
@@ -199,9 +217,46 @@ Environment variables (see `.env.example`):
 4. 2/5 approvals: nothing moves. 3/5: payment goes to the vendor automatically.
 5. Open the transaction on Solana Explorer: *"Where did our dues go? Right here."*
 
-Switch roles (Manager, Flat 1–5, Auditor) from the top bar to see each perspective. A step-by-step guide at the top of the demo always shows what to do next, and any resident can re-hash a receipt file to check it against the on-chain hash.
+Switch roles (Manager, Flat 1–5, Auditor) from the top bar to see each perspective. A step-by-step guide at the top of the demo always shows what to do next, and every resident's browser downloads each receipt file and re-hashes it against the on-chain fingerprint before they vote.
 
 ---
+
+## Trust model
+
+What a resident has to trust, and what they can check for themselves.
+
+**Guaranteed by the program (on-chain, anyone can verify):**
+- The vault's authority is a PDA; no person holds a key that can move the money.
+- A payment executes only with yes votes from more than half of *all* flats, only once, only to the recipient fixed in the proposal, and only if the vault still holds the amount.
+- The flat count is fixed at creation and registration is closed after setup; each flat votes once per proposal.
+- Every proposal stores the SHA-256 of its receipt file; it can't be changed afterwards.
+
+**Verified in each voter's own browser (no need to trust the manager or our server):**
+- The receipt file is downloaded and re-hashed; it must equal the on-chain hash. The server refuses to store a file whose hash doesn't match, and the UI blocks approval on a mismatch.
+- The e-Arşiv QR checks run on that verified file, not on data the manager supplied.
+
+**Still trusted today, and how it becomes trustless:**
+
+| Assumption | Why it matters | Plan |
+|---|---|---|
+| **Program upgrade authority.** On devnet the deployer key (`C4b6…bbC9`) can upgrade the program | An upgrade could change the rules, including who can move the vault | Mainnet: hand the upgrade authority to a multisig with a timelock (e.g. Squads), then make the program immutable once audited |
+| **AI reading** is produced and stored by our server under the file's hash | A compromised server could misreport what the AI saw | Residents can always open the verified receipt themselves; the AI only advises |
+| **Duplicate receipts** are blocked in the UI (hash, ETTN, printed number/date/total) | A manager using another client could reuse a receipt; voters still see the warning | Enforce in the program with a receipt PDA seeded by the hash / ETTN (needs a redeploy) |
+| **tTRY test token**: the demo manager is its mint authority | Only for the demo; minting doesn't touch the vault | Real money: a lira stablecoin, or the hybrid model with open banking |
+| **Demo wallets** live in the browser and are funded by a sponsor wallet | Demo convenience only | Embedded wallets (phone login) per resident |
+| **Invoice authenticity** is checked offline (QR consistency) | A perfectly forged QR would pass | Fetch the invoice from e-invoice integrator APIs by ETTN (see below) |
+
+## Principle: verify at the source, never ask users for documents
+
+Trust comes from reading data where it is created, not from files people upload.
+
+| Data | Source of truth | Status |
+|---|---|---|
+| Dues and payments | Solana: vault balance, transfers and votes are read straight from the chain | **Live** |
+| Invoices | e-invoice integrator (*özel entegratör*) APIs: fetch the official UBL-TR invoice by ETTN, put its hash on-chain | Next. Today the demo reads the e-Arşiv QR from a photo as a stand-in for this feed |
+| Bank side | Open banking APIs: account balance and transfers confirmed by the bank | Next (hybrid model where lira stays in a bank) |
+
+The on-chain `receipt_hash` field already fits this: today it holds the SHA-256 of the receipt image; with an integrator feed it holds the hash of the official e-invoice XML. No program change is needed.
 
 ## Design decisions & roadmap
 
@@ -210,7 +265,8 @@ Switch roles (Manager, Flat 1–5, Auditor) from the top bar to see each perspec
 | Currency | Devnet test token **tTRY** (2 decimals) | Hybrid: money stays in a bank, chain is the approval & audit layer; or stablecoin |
 | Wallets | Generated demo keypairs | Embedded wallets (Privy / Web3Auth), Solana Mobile |
 | Fees | Sponsor wallet | Fee payer / gasless |
-| Receipt authenticity | Hash + AI warnings | **e-Arşiv QR verification** (VKN, amount, date cross-checked with AI) |
+| Receipt authenticity | Hash + offline e-Arşiv QR checks + AI warnings | Invoice fetched from e-invoice integrator APIs by ETTN; no uploads |
+| Bank side | Not connected (devnet token) | Open banking APIs confirm balances and transfers at the source |
 | Voting weight | 1 flat = 1 vote | Land share (*arsa payı*) as in the Condominium Law |
 | Small expenses | Every payment voted | Monthly fast-spend limit for emergencies |
 

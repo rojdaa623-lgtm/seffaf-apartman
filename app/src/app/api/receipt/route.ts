@@ -1,16 +1,23 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import * as z from "zod/v4";
+import { db, sha256Hex } from "@/lib/db";
 
 /**
  * Receipt reading: sends the uploaded receipt photo to Claude and returns structured data.
  * The API key is read from the environment (ANTHROPIC_API_KEY).
  * Without a key it returns { configured: false } and the UI falls back to manual entry.
+ *
+ * The result is stored server-side under the SHA-256 of the exact bytes Claude read (the same
+ * file whose hash goes on-chain), so voters see what the AI said, not what a manager claims.
  */
 
 const ReceiptSchema = z.object({
   readable: z.boolean().describe("Whether the image really is a readable receipt or invoice"),
   vendor: z.string().describe("Seller / company name as printed"),
+  receipt_number: z
+    .string()
+    .describe("Receipt or invoice number as printed (e.g. FİŞ NO, Fatura No); empty if none"),
   date: z.string().describe("Receipt date as YYYY-MM-DD; empty if unreadable"),
   total: z.number().describe("Grand total including VAT, in Turkish lira"),
   vat: z.number().describe("VAT (KDV) amount in Turkish lira; 0 if none"),
@@ -81,6 +88,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "Invalid image" }, { status: 400 });
   }
 
+  const fileHash = sha256Hex(Buffer.from(body.imageBase64, "base64"));
   const today = new Date().toISOString().slice(0, 10);
   const client = new Anthropic({ apiKey });
 
@@ -125,7 +133,19 @@ export async function POST(request: Request) {
     if (!message.parsed_output) {
       return Response.json({ configured: true, error: "Could not read the receipt." });
     }
-    return Response.json({ configured: true, receipt: message.parsed_output });
+    const store = db();
+    if (store) {
+      try {
+        await store.ready;
+        await store.sql`
+          INSERT INTO receipts (hash, ai_info)
+          VALUES (${fileHash}, ${JSON.stringify(message.parsed_output)}::jsonb)
+          ON CONFLICT (hash) DO UPDATE SET ai_info = COALESCE(receipts.ai_info, EXCLUDED.ai_info)`;
+      } catch {
+        /* the reading is still returned; voters just won't see an attested AI summary */
+      }
+    }
+    return Response.json({ configured: true, receipt: message.parsed_output, hash: fileHash });
   } catch (error) {
     let msg = "The receipt-reading service is unreachable.";
     if (error instanceof Anthropic.AuthenticationError) msg = "The API key is invalid.";

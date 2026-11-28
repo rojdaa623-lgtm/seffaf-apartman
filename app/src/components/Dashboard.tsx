@@ -28,15 +28,19 @@ import {
 import { Demo, FLAT_COUNT, SUPPLIER_CATEGORIES, clearDemo, loadDemo, setupDemo } from "@/lib/demo";
 import Logo from "./Logo";
 import { makeSampleReceipt } from "@/lib/sampleReceipt";
+import { Check, EInvoice, checkEInvoice, decodeQrFromImage, parseEInvoiceQr, summarize } from "@/lib/einvoice";
 import {
   CATEGORY_LABELS,
   ReceiptInfo,
   StoredReceipt,
+  blobToDataUrl,
   clearReceipts,
-  downscale,
+  fetchOriginal,
   fetchReceipts,
   loadReceipts,
+  normalizeReceiptImage,
   normalizeInfo,
+  receiptContentKey,
   saveReceipt,
   sha256,
   toHex,
@@ -71,6 +75,27 @@ type ProposalView = {
   myVote: boolean | null; // null = has not voted
 };
 
+/** A receipt file checked in this browser against the hash stored on-chain. */
+type VerifiedReceipt = {
+  status: "verified" | "mismatch" | "missing";
+  /** The verified file (data URL), for display and download. */
+  url?: string;
+  /** e-invoice QR data decoded from the verified file, if it has one. */
+  einv: EInvoice | null;
+  checkedAt: number;
+};
+
+/** Downloads a proposal's receipt file, re-hashes it and decodes its QR code, all locally. */
+async function verifyReceipt(hashHex: string): Promise<VerifiedReceipt> {
+  const checkedAt = Date.now();
+  const original = await fetchOriginal(hashHex);
+  if (!original) return { status: "missing", einv: null, checkedAt };
+  const blob = await (await fetch(original)).blob();
+  if (toHex(await sha256(blob)) !== hashHex) return { status: "mismatch", einv: null, checkedAt };
+  const text = await decodeQrFromImage(blob).catch(() => null);
+  return { status: "verified", url: original, einv: text ? parseEInvoiceQr(text) : null, checkedAt };
+}
+
 type ChainState = {
   name: string;
   manager: PublicKey;
@@ -98,6 +123,10 @@ export default function Dashboard() {
   const [receipts, setReceipts] = useState<Record<string, StoredReceipt>>(() => loadReceipts());
   // Receipt hashes already looked up on the server (Neon): not asked again on every refresh.
   const askedReceipts = useRef<Set<string>>(new Set());
+  // Receipt files verified in this browser (hash -> result). Voters trust only these.
+  const [verified, setVerified] = useState<Record<string, VerifiedReceipt>>({});
+  const verifiedRef = useRef<Record<string, VerifiedReceipt>>({});
+  const verifying = useRef<Set<string>>(new Set());
 
   const log = useCallback((msg: string, kind: LogEntry["kind"] = "info", sig?: string) => {
     const time = new Date().toLocaleTimeString("en-GB");
@@ -192,7 +221,7 @@ export default function Dashboard() {
         .filter((h) => !askedReceipts.current.has(h));
       if (toAsk.length) {
         toAsk.forEach((h) => askedReceipts.current.add(h));
-        fetchReceipts(toAsk).then((r) => setReceipts((prev) => ({ ...r, ...prev })));
+        fetchReceipts(toAsk).then(setReceipts);
       }
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
@@ -215,6 +244,25 @@ export default function Dashboard() {
       clearInterval(t);
     };
   }, [demo, refresh]);
+
+  // Verify every payment proposal's receipt file in this browser (re-try missing ones now and then).
+  useEffect(() => {
+    if (!state) return;
+    const now = Date.now();
+    for (const p of state.proposals) {
+      if (p.kind.type !== "payment") continue;
+      const h = p.receiptHash;
+      const v = verifiedRef.current[h];
+      if (verifying.current.has(h) || (v && (v.status !== "missing" || now - v.checkedAt < 15_000))) continue;
+      verifying.current.add(h);
+      verifyReceipt(h)
+        .then((res) => {
+          verifiedRef.current = { ...verifiedRef.current, [h]: res };
+          setVerified(verifiedRef.current);
+        })
+        .finally(() => verifying.current.delete(h));
+    }
+  }, [state]);
 
   // Action runner: busy state + log + readable error
   const run = useCallback(
@@ -259,6 +307,8 @@ export default function Dashboard() {
     setDemo(null);
     setState(null);
     setReceipts({});
+    verifiedRef.current = {};
+    setVerified({});
     setLogs([]);
   }
 
@@ -344,9 +394,11 @@ export default function Dashboard() {
     amountKurus: number;
     hash: Uint8Array;
     description: string;
-    stored: StoredReceipt;
+    stored: { original: string; info?: ReceiptInfo };
   }) {
     if (!demo) return false;
+    // Store the receipt file first, so voters can fetch and verify it as soon as the proposal exists.
+    await saveReceipt(toHex(args.hash), args.stored);
     const kp = demo.manager;
     const prog = programFor(kp);
     const apt = await prog.account.apartment.fetch(demo.apartment);
@@ -370,10 +422,7 @@ export default function Dashboard() {
           .rpc(),
       `Payment proposal #${id} opened: ${formatTry(args.amountKurus)}. Now switch to the flats and vote.`,
     );
-    if (ok) {
-      saveReceipt(toHex(args.hash), args.stored);
-      setReceipts(loadReceipts());
-    }
+    if (ok) setReceipts(loadReceipts());
     return ok;
   }
 
@@ -423,6 +472,19 @@ export default function Dashboard() {
   // View
   // -------------------------------------------------------------------------
 
+  // ETTN (e-invoice UUID) -> first payment proposal that used it, to catch re-photographed invoices.
+  const ettnFirstUse: Record<string, number> = {};
+  // Printed receipt identity (vendor + number + date + total, read by AI) -> first proposal using it.
+  const contentFirstUse: Record<string, number> = {};
+  for (const p of [...(state?.proposals ?? [])].sort((a, b) => a.id - b.id)) {
+    if (p.kind.type !== "payment") continue;
+    const v = verified[p.receiptHash];
+    const ettn = v?.status === "verified" ? v.einv?.ettn : undefined;
+    if (ettn && ettnFirstUse[ettn] === undefined) ettnFirstUse[ettn] = p.id;
+    const key = receiptContentKey(receipts[p.receiptHash]?.info);
+    if (key && contentFirstUse[key] === undefined) contentFirstUse[key] = p.id;
+  }
+
   const supplierName = (pk: PublicKey) => {
     if (!demo) return short(pk);
     if (pk.equals(demo.manager.publicKey)) return "Manager (themselves)";
@@ -467,6 +529,8 @@ export default function Dashboard() {
                   demo={demo}
                   vault={state.vault}
                   proposals={state.proposals}
+                  ettnFirstUse={ettnFirstUse}
+                  contentFirstUse={contentFirstUse}
                   busy={busy}
                   onCreate={createPayment}
                 />
@@ -477,6 +541,9 @@ export default function Dashboard() {
                 role={role}
                 roleKeypair={roleKeypair}
                 receipts={receipts}
+                verified={verified}
+                ettnFirstUse={ettnFirstUse}
+                contentFirstUse={contentFirstUse}
                 busy={busy}
                 supplierName={supplierName}
                 onVote={vote}
@@ -754,16 +821,18 @@ function NewPaymentCard(props: {
   demo: Demo;
   vault: number;
   proposals: ProposalView[];
+  ettnFirstUse: Record<string, number>;
+  contentFirstUse: Record<string, number>;
   busy: string | null;
   onCreate: (a: {
     recipient: PublicKey;
     amountKurus: number;
     hash: Uint8Array;
     description: string;
-    stored: StoredReceipt;
+    stored: { original: string; info?: ReceiptInfo };
   }) => Promise<boolean | undefined>;
 }) {
-  const { demo, vault, proposals, busy, onCreate } = props;
+  const { demo, vault, proposals, ettnFirstUse, contentFirstUse, busy, onCreate } = props;
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string>("");
   const [hash, setHash] = useState<Uint8Array | null>(null);
@@ -773,6 +842,8 @@ function NewPaymentCard(props: {
   const [recipient, setRecipient] = useState<string>(demo.suppliers[0].keypair.publicKey.toBase58());
   const [amount, setAmount] = useState<string>("");
   const [description, setDescription] = useState<string>("");
+  const [einv, setEinv] = useState<EInvoice | null>(null);
+  const [qrState, setQrState] = useState<"idle" | "reading" | "none" | "found">("idle");
 
   const hashHex = hash ? toHex(hash) : "";
   const usedIn = hashHex ? proposals.find((p) => p.receiptHash === hashHex) : undefined;
@@ -781,28 +852,58 @@ function NewPaymentCard(props: {
   const amountKurus = Math.round(parseFloat(amount.replace(",", ".")) * KURUS) || 0;
   const tooMuch = amountKurus > vault;
   const descBytes = new TextEncoder().encode(description).length;
+  const ettnUsedIn = einv ? ettnFirstUse[einv.ettn] : undefined;
+  const contentKey = receiptContentKey(ai ?? undefined);
+  const contentUsedIn = contentKey ? contentFirstUse[contentKey] : undefined;
+  // Without AI we can't read the receipt, but the same amount to the same recipient is a strong hint.
+  const sameAmountAs =
+    amountKurus > 0
+      ? proposals.find(
+          (p) =>
+            p.kind.type === "payment" &&
+            p.status !== "cancelled" &&
+            p.kind.amount === amountKurus &&
+            p.kind.recipient.toBase58() === recipient,
+        )
+      : undefined;
+  const recipientSupplier = demo.suppliers.find((s) => s.keypair.publicKey.toBase58() === recipient);
+  const recipientMismatch =
+    !!ai && !!recipientSupplier && !(SUPPLIER_CATEGORIES[recipientSupplier.name] ?? []).includes(ai.category);
+  const checks = einv ? checkEInvoice(einv, { amountTry: amountKurus / KURUS, usedIn: ettnUsedIn }) : [];
 
-  async function onFile(f: File | null) {
-    setFile(f);
+  /** Normalises the photo into the canonical receipt file; returns that file. */
+  async function onFile(raw: File | null): Promise<File | null> {
     setAi(null);
     setAiMsg("");
-    if (!f) {
+    setEinv(null);
+    setQrState("idle");
+    if (!raw) {
+      setFile(null);
       setPreview("");
       setHash(null);
-      return;
+      return null;
     }
+    // This exact file is hashed on-chain, stored, and re-verified by every voter.
+    const f = await normalizeReceiptImage(raw);
+    setFile(f);
     setHash(await sha256(f));
-    setPreview(await downscale(f, 600, 0.7));
+    setPreview(await blobToDataUrl(f));
+    setQrState("reading");
+    const text = await decodeQrFromImage(f).catch(() => null);
+    const parsed = text ? parseEInvoiceQr(text) : null;
+    setEinv(parsed);
+    setQrState(parsed ? "found" : "none");
+    return f;
   }
 
-  async function useSample() {
-    const s = await makeSampleReceipt();
-    await onFile(s.file);
+  async function loadSample(kind: "genuine" | "fake" = "genuine") {
+    const s = await makeSampleReceipt(kind);
+    const f = await onFile(s.file);
     // Pre-fill from what is printed, so the flow also works without AI; AI reading overwrites it.
     setAmount(String(s.totalTry));
     setDescription(s.description);
     setRecipient(demo.suppliers[0].keypair.publicKey.toBase58());
-    readWithAi(s.file);
+    readWithAi(f);
   }
 
   async function readWithAi(f: File | null = file) {
@@ -810,11 +911,12 @@ function NewPaymentCard(props: {
     setReading(true);
     setAiMsg("AI is reading the receipt…");
     try {
-      const big = await downscale(f, 1600);
+      // Send the exact receipt file, so the server can record the reading under its on-chain hash.
+      const dataUrl = await blobToDataUrl(f);
       const res = await fetch("/api/receipt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ imageBase64: big.split(",")[1], mediaType: "image/jpeg" }),
+        body: JSON.stringify({ imageBase64: dataUrl.split(",")[1], mediaType: "image/jpeg" }),
       });
       const data = await res.json();
       if (data.configured === false) {
@@ -844,9 +946,11 @@ function NewPaymentCard(props: {
       amountKurus,
       hash,
       description,
-      stored: { thumb: preview, info: ai ?? undefined },
+      stored: { original: preview, info: ai ?? undefined },
     });
     if (ok) {
+      setEinv(null);
+      setQrState("idle");
       setFile(null);
       setPreview("");
       setHash(null);
@@ -865,13 +969,22 @@ function NewPaymentCard(props: {
             Attach the receipt. Its fingerprint (SHA-256) is written on-chain, so it can&apos;t be swapped later.
           </p>
         </div>
-        <button
-          onClick={useSample}
-          disabled={reading}
-          className="rounded-lg border border-violet-300 bg-violet-50 px-3 py-2 text-sm font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
-        >
-          Use a sample receipt
-        </button>
+        <div className="flex flex-col items-end gap-1">
+          <button
+            onClick={() => loadSample("genuine")}
+            disabled={reading}
+            className="rounded-lg border border-violet-300 bg-violet-50 px-3 py-2 text-sm font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
+          >
+            Use a sample receipt
+          </button>
+          <button
+            onClick={() => loadSample("fake")}
+            disabled={reading}
+            className="text-xs text-slate-500 underline decoration-dotted hover:text-red-700"
+          >
+            or try a tampered one
+          </button>
+        </div>
       </div>
 
       <div className="mt-4 grid gap-6 md:grid-cols-[200px_1fr]">
@@ -911,6 +1024,25 @@ function NewPaymentCard(props: {
         <div className="space-y-3">
           {aiMsg && <p className="rounded-lg bg-slate-100 p-3 text-sm text-slate-700">{aiMsg}</p>}
           {ai && <AiSummary info={ai} />}
+          {file && <EInvoicePanel state={qrState} einv={einv} checks={checks} />}
+          {contentUsedIn !== undefined && (
+            <Warn>
+              Not allowed: this is the same receipt as proposal #{contentUsedIn} (same receipt number, date and total),
+              even though the photo is different.
+            </Warn>
+          )}
+          {contentUsedIn === undefined && sameAmountAs && (
+            <Warn>
+              Possible duplicate: proposal #{sameAmountAs.id} already asks {formatTry(amountKurus)} for the same
+              recipient. If this is the same receipt, don&apos;t submit it. Residents will see this warning.
+            </Warn>
+          )}
+          {recipientMismatch && recipientSupplier && ai && (
+            <Warn>
+              The receipt is from {ai.vendor || "another vendor"} ({CATEGORY_LABELS[ai.category] ?? ai.category}), but the
+              payment goes to {recipientSupplier.name}.
+            </Warn>
+          )}
           {usedIn && (
             <Warn>
               Not allowed: this receipt was already used in proposal #{usedIn.id}. The same receipt can&apos;t be
@@ -958,7 +1090,7 @@ function NewPaymentCard(props: {
 
           <button
             onClick={submit}
-            disabled={!!busy || !hash || !amountKurus || tooMuch || descBytes > 200 || duplicate}
+            disabled={!!busy || !hash || !amountKurus || tooMuch || descBytes > 200 || duplicate || ettnUsedIn !== undefined || contentUsedIn !== undefined}
             className="rounded-xl bg-emerald-700 px-5 py-2.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
           >
             Open proposal for voting
@@ -1030,13 +1162,29 @@ function ProposalsList(props: {
   role: Role;
   roleKeypair: Keypair | null;
   receipts: Record<string, StoredReceipt>;
+  verified: Record<string, VerifiedReceipt>;
+  ettnFirstUse: Record<string, number>;
+  contentFirstUse: Record<string, number>;
   busy: string | null;
   supplierName: (pk: PublicKey) => string;
   onVote: (p: ProposalView, approve: boolean) => void;
   onExecute: (p: ProposalView) => void;
   onCancel: (p: ProposalView) => void;
 }) {
-  const { state, role, roleKeypair, receipts, busy, supplierName, onVote, onExecute, onCancel } = props;
+  const {
+    state,
+    role,
+    roleKeypair,
+    receipts,
+    verified,
+    ettnFirstUse,
+    contentFirstUse,
+    busy,
+    supplierName,
+    onVote,
+    onExecute,
+    onCancel,
+  } = props;
   const now = state.fetchedAt;
 
   return (
@@ -1059,13 +1207,41 @@ function ProposalsList(props: {
             p.kind.type === "payment"
               ? state.proposals.find((q) => q.kind.type === "payment" && q.id < p.id && q.receiptHash === p.receiptHash)
               : undefined;
+          // e-invoice QR checks, run here on the receipt file this browser verified against the chain.
+          const ver = verified[p.receiptHash];
+          const einv = ver?.status === "verified" ? ver.einv : null;
+          const firstUse = einv ? ettnFirstUse[einv.ettn] : undefined;
+          const ettnDuplicateOf = firstUse !== undefined && firstUse < p.id ? firstUse : undefined;
+          const proposalChecks =
+            einv && p.kind.type === "payment"
+              ? checkEInvoice(einv, { amountTry: p.kind.amount / KURUS, usedIn: ettnDuplicateOf })
+              : null;
+          const contentKey = receiptContentKey(stored?.info);
+          const contentFirst = contentKey ? contentFirstUse[contentKey] : undefined;
+          const contentDuplicateOf = contentFirst !== undefined && contentFirst < p.id ? contentFirst : undefined;
+          const pay = p.kind.type === "payment" ? p.kind : null;
+          const sameAmountAs = pay
+            ? state.proposals.find(
+                (q) =>
+                  q.kind.type === "payment" &&
+                  q.id < p.id &&
+                  q.status !== "cancelled" &&
+                  q.kind.amount === pay.amount &&
+                  q.kind.recipient.equals(pay.recipient),
+              )
+            : undefined;
+          const blockApprove =
+            !!duplicateOf ||
+            ettnDuplicateOf !== undefined ||
+            contentDuplicateOf !== undefined ||
+            ver?.status === "mismatch";
           return (
             <article key={p.address.toBase58()} className="rounded-xl border border-slate-200 p-4">
               <div className="flex flex-wrap items-start gap-4">
-                {stored?.thumb && (
+                {ver?.status === "verified" && ver.url && (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
-                    src={stored.thumb}
+                    src={ver.url}
                     alt="Receipt"
                     className="h-28 w-20 rounded-lg border border-slate-200 object-cover"
                   />
@@ -1086,6 +1262,18 @@ function ProposalsList(props: {
                   </h3>
                   <p className="text-sm text-slate-600">{p.description}</p>
                   {toManager && <Warn>The recipient of this payment is the manager themselves.</Warn>}
+                  {contentDuplicateOf !== undefined && !duplicateOf && (
+                    <Warn>
+                      Same receipt as proposal #{contentDuplicateOf}: receipt number, date and total match. Approving is
+                      blocked here; residents should reject it.
+                    </Warn>
+                  )}
+                  {!duplicateOf && contentDuplicateOf === undefined && ettnDuplicateOf === undefined && sameAmountAs && (
+                    <Warn>
+                      Possible duplicate of proposal #{sameAmountAs.id}: same amount, same recipient. Compare the two
+                      receipts before approving.
+                    </Warn>
+                  )}
                   {duplicateOf && (
                     <Warn>
                       Duplicate receipt: the same receipt was already used in proposal #{duplicateOf.id}. Approving is
@@ -1097,7 +1285,8 @@ function ProposalsList(props: {
                       ⚠ AI warning: {w}
                     </p>
                   ))}
-                  {p.kind.type === "payment" && <ReceiptCheck expected={p.receiptHash} />}
+                  {p.kind.type === "payment" && <ReceiptVerification ver={ver} hash={p.receiptHash} />}
+                  {p.kind.type === "payment" && ver?.status === "verified" && <EInvoiceBadge checks={proposalChecks} />}
                 </div>
 
                 <div className="w-full sm:w-56">
@@ -1110,8 +1299,8 @@ function ProposalsList(props: {
                       <>
                         <button
                           onClick={() => onVote(p, true)}
-                          disabled={!!busy || !!duplicateOf}
-                          title={duplicateOf ? "This receipt was already used in another proposal" : undefined}
+                          disabled={!!busy || blockApprove}
+                          title={blockApprove ? "This receipt was already used in another proposal" : undefined}
                           className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
                         >
                           Approve
@@ -1162,29 +1351,112 @@ function ProposalsList(props: {
   );
 }
 
-/** Lets anyone re-hash a receipt file and compare it with the hash stored on-chain. */
-function ReceiptCheck({ expected }: { expected: string }) {
-  const [result, setResult] = useState<"match" | "mismatch" | null>(null);
+const CHECK_ICON = { ok: "✓", warn: "⚠", fail: "✗" } as const;
+const CHECK_COLOR = { ok: "text-emerald-700", warn: "text-amber-700", fail: "text-red-700" } as const;
+
+/** Result of the e-Arşiv QR checks while the manager prepares a proposal. */
+function EInvoicePanel({
+  state,
+  einv,
+  checks,
+}: {
+  state: "idle" | "reading" | "none" | "found";
+  einv: EInvoice | null;
+  checks: Check[];
+}) {
+  if (state === "idle") return null;
+  if (state === "reading")
+    return <p className="rounded-lg bg-slate-100 p-3 text-sm text-slate-600">Looking for the e-invoice QR code…</p>;
+  if (state === "none" || !einv)
+    return (
+      <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+        ⚠ No e-Arşiv / e-Fatura QR code found. The receipt can&apos;t be checked automatically; residents will see this
+        warning when voting.
+      </p>
+    );
+  const overall = summarize(checks);
+  const box =
+    overall === "ok"
+      ? "border-emerald-200 bg-emerald-50"
+      : overall === "warn"
+        ? "border-amber-200 bg-amber-50"
+        : "border-red-200 bg-red-50";
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
-      <span className="min-w-0 truncate font-mono">Receipt hash: {expected}</span>
-      <label className="cursor-pointer whitespace-nowrap text-xs text-emerald-700 underline decoration-dotted">
-        Check a receipt file
-        <input
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={async (e) => {
-            const f = e.target.files?.[0];
-            if (f) setResult(toHex(await sha256(f)) === expected ? "match" : "mismatch");
-          }}
-        />
-      </label>
-      {result === "match" && <span className="text-xs font-semibold text-emerald-700">✓ Matches the on-chain hash</span>}
-      {result === "mismatch" && (
-        <span className="text-xs font-semibold text-red-700">✗ Different file: not the receipt that was voted on</span>
+    <div className={`rounded-xl border p-3 text-sm ${box}`}>
+      <p className="font-semibold text-slate-900">
+        {overall === "ok"
+          ? "✓ e-Invoice QR verified"
+          : overall === "warn"
+            ? "⚠ e-Invoice QR read, with warnings"
+            : "✗ e-Invoice QR failed the checks: this receipt looks fake or altered"}
+      </p>
+      <ul className="mt-2 space-y-1">
+        {checks.map((c) => (
+          <li key={c.label} className="flex gap-2">
+            <span className={`w-4 shrink-0 font-bold ${CHECK_COLOR[c.status]}`}>{CHECK_ICON[c.status]}</span>
+            <span>
+              <b className="font-medium text-slate-800">{c.label}:</b> <span className="text-slate-600">{c.detail}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-xs text-slate-500">
+        Offline checks of the official QR data (tax-id checksum, totals, date, invoice id). Confirming the invoice with
+        the Revenue Administration (GİB) is on the roadmap.
+      </p>
+    </div>
+  );
+}
+
+/** Compact e-invoice verdict shown to voters on each payment proposal. */
+function EInvoiceBadge({ checks }: { checks: Check[] | null }) {
+  if (!checks)
+    return <p className="mt-1 text-xs font-medium text-amber-800">⚠ No e-invoice QR code: check this receipt carefully.</p>;
+  const overall = summarize(checks);
+  const bad = checks.filter((c) => c.status !== "ok");
+  return (
+    <div className={`mt-1 text-xs font-medium ${CHECK_COLOR[overall]}`}>
+      {overall === "ok" ? (
+        <p>
+          ✓ e-Invoice QR verified ({checks.length}/{checks.length} checks passed)
+        </p>
+      ) : (
+        bad.map((c) => (
+          <p key={c.label}>
+            {CHECK_ICON[c.status]} {c.label}: {c.detail}
+          </p>
+        ))
       )}
     </div>
+  );
+}
+
+/** Shows whether this browser verified the proposal's receipt file against the on-chain hash. */
+function ReceiptVerification({ ver, hash }: { ver?: VerifiedReceipt; hash: string }) {
+  const fingerprint = <span className="font-mono text-[10px] text-slate-400">SHA-256 {hash.slice(0, 16)}…</span>;
+  if (!ver)
+    return <p className="mt-1 text-xs text-slate-500">Verifying the receipt file against the on-chain fingerprint… {fingerprint}</p>;
+  if (ver.status === "verified")
+    return (
+      <p className="mt-1 text-xs font-medium text-emerald-700">
+        ✓ Receipt file matches the on-chain fingerprint{" "}
+        <a href={ver.url} download={`receipt-${hash.slice(0, 12)}.jpg`} className="font-normal underline decoration-dotted">
+          download it
+        </a>{" "}
+        {fingerprint}
+      </p>
+    );
+  if (ver.status === "mismatch")
+    return (
+      <Warn>
+        The stored receipt file does NOT match the fingerprint on-chain. It may have been swapped: approving is blocked
+        here.
+      </Warn>
+    );
+  return (
+    <p className="mt-1 text-xs font-medium text-amber-800">
+      ⚠ The receipt file isn&apos;t available, so it can&apos;t be verified. Ask for it before approving. {fingerprint}
+    </p>
   );
 }
 

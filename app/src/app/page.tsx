@@ -211,13 +211,15 @@ function Guarantees() {
     ["No one holds the vault key", "The vault is a token account owned by a program-derived address (PDA). The program, not a person, signs every payout."],
     ["Majority rule", "A payment executes only with more than half of all flats approving, checked again by the program at execution time."],
     ["Receipts can't be swapped", "The receipt's hash is locked into the proposal. Anyone can re-hash the file and compare."],
+    ["Fake invoices get flagged", "The official e-Arşiv QR code is decoded and checked: tax id, totals, date, amount and whether the invoice was already used."],
     ["No fake flats", "The number of flats is fixed at creation and setup is locked, so the manager can't add votes later."],
     ["No double voting", "Each vote is its own on-chain record per flat and proposal; a second vote fails."],
     ["Changing rules needs a vote too", "Changing a flat's wallet or the manager is also a proposal the flats vote on."],
+    ["Every step is public", "Each payment, vote and receipt hash is a Solana transaction anyone can check on Explorer."],
   ];
   return (
     <Section id="security" eyebrow="Why you can trust it" title="Even a dishonest manager can't take the money">
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {items.map(([t, d]) => (
           <div key={t} className="rounded-2xl border border-slate-200 p-5">
             <p className="font-semibold">
@@ -368,6 +370,14 @@ function Faq() {
     [
       "What if the manager is replaced?",
       "Changing the manager is also a vote. The new manager gets exactly the same limited powers: they can propose, never spend alone.",
+    ],
+    [
+      "What do I still have to trust?",
+      "The program guarantees the money rules, and your browser re-checks every receipt file against the chain. What's left is listed openly in our README: on devnet the program can still be upgraded by its deployer (on mainnet this goes to a multisig with a timelock, then immutable), and the AI summary comes from our server.",
+    ],
+    [
+      "Do managers have to upload documents?",
+      "The goal is no. Payments are already verified at the source, on Solana. Invoices will be fetched directly from e-invoice integrator APIs and bank data through open banking. In this demo, a receipt photo with its e-Arşiv QR code stands in for that feed.",
     ],
     [
       "Where are receipt images stored?",

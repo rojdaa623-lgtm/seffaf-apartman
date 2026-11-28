@@ -1,6 +1,13 @@
 "use client";
 
-/** Receipt image helpers: hashing, downscaling and off-chain (browser + Neon) storage. */
+/**
+ * Receipt files: normalising, hashing and off-chain storage.
+ *
+ * Trust model: the exact receipt file whose SHA-256 is on-chain is stored off-chain (Neon, or
+ * this browser when no database is configured). Voters download it and re-hash it themselves;
+ * everything they see about a receipt (image, e-invoice QR checks) is derived from that verified
+ * file. The only other off-chain data is the AI reading, which the server stores itself.
+ */
 
 export type ReceiptCategory =
   | "elevator"
@@ -16,6 +23,7 @@ export type ReceiptCategory =
 export type ReceiptInfo = {
   readable: boolean;
   vendor: string;
+  receipt_number: string;
   date: string;
   total: number;
   vat: number;
@@ -26,12 +34,38 @@ export type ReceiptInfo = {
   warnings: string[];
 };
 
+/** Local cache of what we know about a receipt, keyed by its on-chain hash. */
 export type StoredReceipt = {
-  thumb: string; // small preview (data URL)
-  info?: ReceiptInfo; // what the AI read (if available)
+  /** The receipt file itself (JPEG data URL) whose SHA-256 is on-chain; only cached if it fits. */
+  original?: string;
+  /** AI reading, as returned by the server (which also stores it under the same hash). */
+  info?: ReceiptInfo;
+  /** Whether the server holds the original file. */
+  hasOriginal?: boolean;
 };
 
-const STORE_KEY = "seffaf-apartman-receipts-v1";
+// v2: earlier versions cached client-supplied previews and checks, which voters must not trust.
+const STORE_KEY = "seffaf-apartman-receipts-v2";
+const MAX_LOCAL_ORIGINAL = 1_500_000;
+
+/**
+ * Turns any receipt photo into the canonical file that gets hashed and stored: a JPEG whose
+ * longest side is at most 2000 px. Keeps uploads small and lets voters download the exact file.
+ */
+export async function normalizeReceiptImage(file: Blob): Promise<File> {
+  const dataUrl = await downscale(file, 2000, 0.85);
+  const blob = await (await fetch(dataUrl)).blob();
+  return new File([blob], "receipt.jpg", { type: "image/jpeg" });
+}
+
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+}
 
 /** SHA-256 of the receipt file. This is what goes on-chain. */
 export async function sha256(file: Blob): Promise<Uint8Array> {
@@ -89,6 +123,7 @@ export function normalizeInfo(raw: unknown): ReceiptInfo | undefined {
   return {
     readable: Boolean(r.readable ?? r.okunabilir ?? true),
     vendor: String(r.vendor ?? r.firma ?? ""),
+    receipt_number: String(r.receipt_number ?? ""),
     date: String(r.date ?? r.tarih ?? ""),
     total: Number(r.total ?? r.toplam_tutar ?? 0),
     vat: Number(r.vat ?? r.kdv ?? 0),
@@ -104,7 +139,7 @@ export function normalizeInfo(raw: unknown): ReceiptInfo | undefined {
 
 function normalizeAll(all: Record<string, StoredReceipt>): Record<string, StoredReceipt> {
   return Object.fromEntries(
-    Object.entries(all).map(([h, r]) => [h, { thumb: r.thumb, info: normalizeInfo(r.info) }]),
+    Object.entries(all).map(([h, r]) => [h, { original: r.original, info: normalizeInfo(r.info), hasOriginal: r.hasOriginal }]),
   );
 }
 
@@ -116,42 +151,90 @@ export function loadReceipts(): Record<string, StoredReceipt> {
   }
 }
 
-export function saveReceipt(hashHex: string, r: StoredReceipt) {
+function cacheLocally(hashHex: string, r: StoredReceipt) {
   try {
     const all = loadReceipts();
-    all[hashHex] = r;
+    const prev = all[hashHex] ?? {};
+    all[hashHex] = {
+      ...prev,
+      ...r,
+      original: r.original && r.original.length <= MAX_LOCAL_ORIGINAL ? r.original : prev.original,
+    };
     localStorage.setItem(STORE_KEY, JSON.stringify(all));
   } catch {
-    /* storage full: the preview is not cached, the on-chain hash is still valid */
+    /* storage full: the server copy (if any) still works */
   }
-  // Also store on the server (Neon). Silently skipped if not configured.
-  fetch("/api/receipts", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ hash: hashHex, thumb: r.thumb, info: r.info }),
-  }).catch(() => {});
 }
 
-/** Fetches receipt previews from the server (Neon) and merges them with browser storage. */
-export async function fetchReceipts(hashes: string[]): Promise<Record<string, StoredReceipt>> {
-  const local = loadReceipts();
-  const missing = hashes.filter((h) => !local[h] && /^[0-9a-f]{64}$/.test(h) && !/^0+$/.test(h));
-  if (missing.length === 0) return local;
+/**
+ * Stores the receipt file before its hash goes on-chain. The server accepts it only if
+ * SHA-256(file) equals the hash. Resolves when the upload finished (or failed).
+ */
+export async function saveReceipt(hashHex: string, r: { original: string; info?: ReceiptInfo }) {
+  cacheLocally(hashHex, { original: r.original, info: r.info });
   try {
-    const res = await fetch(`/api/receipts?h=${missing.join(",")}`);
-    const data = (await res.json()) as { receipts?: Record<string, StoredReceipt> };
-    return { ...local, ...normalizeAll(data.receipts ?? {}) };
+    await fetch("/api/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hash: hashHex, original: r.original }),
+    });
   } catch {
-    return local;
+    /* offline or no database: the browser copy is used */
   }
+}
+
+/** Merges server-side metadata (attested AI reading, whether the file exists) into the cache. */
+export async function fetchReceipts(hashes: string[]): Promise<Record<string, StoredReceipt>> {
+  const wanted = hashes.filter((h) => /^[0-9a-f]{64}$/.test(h) && !/^0+$/.test(h));
+  if (wanted.length === 0) return loadReceipts();
+  try {
+    const res = await fetch(`/api/receipts?h=${wanted.join(",")}`);
+    const data = (await res.json()) as { receipts?: Record<string, { info?: unknown; hasOriginal?: boolean }> };
+    for (const [h, r] of Object.entries(data.receipts ?? {})) {
+      cacheLocally(h, { info: normalizeInfo(r.info), hasOriginal: r.hasOriginal });
+    }
+  } catch {
+    /* keep what we have */
+  }
+  return loadReceipts();
+}
+
+/** Gets the receipt file for a hash, from this browser or the server. Not yet verified. */
+export async function fetchOriginal(hashHex: string): Promise<string | null> {
+  const local = loadReceipts()[hashHex]?.original;
+  if (local) return local;
+  try {
+    const res = await fetch(`/api/receipts?original=${hashHex}`);
+    const data = (await res.json()) as { original?: string | null };
+    if (data.original) {
+      cacheLocally(hashHex, { original: data.original, hasOriginal: true });
+      return data.original;
+    }
+  } catch {
+    /* unavailable */
+  }
+  return null;
 }
 
 export function clearReceipts() {
   try {
     localStorage.removeItem(STORE_KEY);
+    localStorage.removeItem("seffaf-apartman-receipts-v1");
   } catch {
     /* ignore */
   }
+}
+
+/**
+ * Identifies a receipt by what is printed on it (receipt number, date, total), so the same paper
+ * receipt is recognised even when it is photographed again and its file hash differs. The vendor
+ * name is left out on purpose: the same shop is often printed or read slightly differently.
+ * Needs AI-read data; returns null without a receipt number.
+ */
+export function receiptContentKey(info?: ReceiptInfo): string | null {
+  if (!info || !info.receipt_number.trim() || !info.total) return null;
+  const number = info.receipt_number.replace(/\D/g, "").replace(/^0+/, "") || info.receipt_number.trim().toUpperCase();
+  return `${number}|${info.date}|${Number(info.total).toFixed(2)}`;
 }
 
 export const CATEGORY_LABELS: Record<string, string> = {
