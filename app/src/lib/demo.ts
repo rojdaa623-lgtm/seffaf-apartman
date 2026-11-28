@@ -67,6 +67,11 @@ export type Demo = {
   mint: PublicKey;
   apartment: PublicKey;
   vault: PublicKey;
+  /**
+   * Optional extra flat owned by the visitor's own wallet (e.g. Phantom). The app has no key
+   * for it: every vote for this flat must be signed in that wallet.
+   */
+  walletFlat?: { flatNo: number; owner: PublicKey };
 };
 
 type Stored = {
@@ -74,7 +79,13 @@ type Stored = {
   residents: number[][];
   suppliers: { name: string; secret: number[]; tokenAccount: string }[];
   mint: string;
+  walletFlat?: { flatNo: number; owner: string };
 };
+
+/** Number of flats in a demo building (5, or 6 with a wallet-owned flat). */
+export function flatCount(d: Demo): number {
+  return d.residents.length + (d.walletFlat ? 1 : 0);
+}
 
 const SUPPLIER_NAMES = Object.keys(SUPPLIER_CATEGORIES);
 
@@ -96,6 +107,9 @@ export function loadDemo(): Demo | null {
       mint: new PublicKey(s.mint),
       apartment,
       vault: pda.vault(apartment),
+      walletFlat: s.walletFlat
+        ? { flatNo: s.walletFlat.flatNo, owner: new PublicKey(s.walletFlat.owner) }
+        : undefined,
     };
   } catch {
     return null;
@@ -112,6 +126,7 @@ function saveDemo(d: Demo) {
       tokenAccount: x.tokenAccount.toBase58(),
     })),
     mint: d.mint.toBase58(),
+    walletFlat: d.walletFlat ? { flatNo: d.walletFlat.flatNo, owner: d.walletFlat.owner.toBase58() } : undefined,
   };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
@@ -130,12 +145,20 @@ export function clearDemo() {
 
 /**
  * Sets up the demo building end to end:
- * wallets -> test SOL -> tTRY token -> apartment + vault -> 5 flats -> lock -> dues.
+ * wallets -> test SOL -> tTRY token -> apartment + vault -> flats -> lock -> dues.
+ *
+ * With `walletOwner`, a 6th flat is registered to that address (the visitor's own wallet).
+ * It is part of the building from the start; flats can never be added after setup is locked.
  */
-export async function setupDemo(log: (msg: string, sig?: string) => void): Promise<Demo> {
+export async function setupDemo(
+  log: (msg: string, sig?: string) => void,
+  walletOwner?: PublicKey,
+): Promise<Demo> {
   const manager = Keypair.generate();
   const residents = Array.from({ length: FLAT_COUNT }, () => Keypair.generate());
   const supplierKps = SUPPLIER_NAMES.map(() => Keypair.generate());
+  const walletFlat = walletOwner ? { flatNo: FLAT_COUNT + 1, owner: walletOwner } : undefined;
+  const totalFlats = FLAT_COUNT + (walletFlat ? 1 : 0);
 
   log("Preparing the demo accounts…");
   if (IS_LOCAL) {
@@ -148,7 +171,8 @@ export async function setupDemo(log: (msg: string, sig?: string) => void): Promi
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         manager: manager.publicKey.toBase58(),
-        residents: residents.map((r) => r.publicKey.toBase58()),
+        // The wallet-owned flat also gets a little test SOL to pay for its own votes.
+        residents: [...residents.map((r) => r.publicKey.toBase58()), ...(walletOwner ? [walletOwner.toBase58()] : [])],
       }),
     });
     const data = await res.json();
@@ -166,7 +190,7 @@ export async function setupDemo(log: (msg: string, sig?: string) => void): Promi
 
   log("Creating the apartment and its shared vault…");
   let sig = await mp.methods
-    .initApartment("Cinar Apartments", FLAT_COUNT, new BN(MONTHLY_DUES), new BN(VOTING_PERIOD))
+    .initApartment("Cinar Apartments", totalFlats, new BN(MONTHLY_DUES), new BN(VOTING_PERIOD))
     .accountsPartial({
       creator: manager.publicKey,
       apartment,
@@ -189,6 +213,17 @@ export async function setupDemo(log: (msg: string, sig?: string) => void): Promi
       .rpc();
     log(`Flat ${flatNo} registered.`, sig);
   }
+  if (walletFlat) {
+    sig = await mp.methods
+      .registerFlat(walletFlat.flatNo, walletFlat.owner)
+      .accountsPartial({
+        manager: manager.publicKey,
+        apartment,
+        flat: pda.flat(apartment, walletFlat.flatNo),
+      })
+      .rpc();
+    log(`Flat ${walletFlat.flatNo} registered to your wallet.`, sig);
+  }
 
   sig = await mp.methods
     .finalizeSetup()
@@ -208,7 +243,7 @@ export async function setupDemo(log: (msg: string, sig?: string) => void): Promi
     suppliers.push({ name: SUPPLIER_NAMES[i], keypair: supplierKps[i], tokenAccount: ata.address });
   }
 
-  const demo: Demo = { manager, residents, suppliers, mint, apartment, vault };
+  const demo: Demo = { manager, residents, suppliers, mint, apartment, vault, walletFlat };
   saveDemo(demo);
 
   log("Residents are paying their dues…");
@@ -229,6 +264,25 @@ export async function setupDemo(log: (msg: string, sig?: string) => void): Promi
       })
       .rpc();
     log(`Flat ${i + 1} paid its dues (1,000 tTRY).`, sig);
+  }
+  if (walletFlat) {
+    // Anyone may pay dues on behalf of a flat; here the manager pays for the wallet-owned flat,
+    // so the visitor's wallet never needs test tokens.
+    const ata = await getOrCreateAssociatedTokenAccount(connection, manager, mint, manager.publicKey);
+    await mintTo(connection, manager, mint, ata.address, manager, MONTHLY_DUES);
+    sig = await mp.methods
+      .payDues(new BN(MONTHLY_DUES))
+      .accountsPartial({
+        payer: manager.publicKey,
+        apartment,
+        flat: pda.flat(apartment, walletFlat.flatNo),
+        mint,
+        payerToken: ata.address,
+        vault,
+        tokenProgram: TOKEN_PROGRAM_ID,
+      })
+      .rpc();
+    log(`Dues paid for flat ${walletFlat.flatNo} (1,000 tTRY).`, sig);
   }
 
   log("Demo ready!");

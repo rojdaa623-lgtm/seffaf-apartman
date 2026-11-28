@@ -11,6 +11,7 @@ import {
   TOKEN_PROGRAM_ID,
   Transaction,
   connection,
+  connectBrowserWallet,
   explainError,
   formatTry,
   getOrCreateAssociatedTokenAccount,
@@ -30,6 +31,7 @@ import {
   SUPPLIER_TAX_IDS,
   VOTING_PERIOD,
   clearDemo,
+  flatCount,
   loadDemo,
   setupDemo,
 } from "@/lib/demo";
@@ -175,7 +177,7 @@ export default function Dashboard() {
     if (!demo) return null;
     if (role === "manager") return demo.manager;
     if (role === "observer") return null;
-    return demo.residents[role - 1];
+    return demo.residents[role - 1] ?? null; // the wallet-owned flat has no key in this app
   }, [demo, role]);
 
   // Read the current state from the chain
@@ -325,10 +327,10 @@ export default function Dashboard() {
   // Actions
   // -------------------------------------------------------------------------
 
-  async function handleSetup() {
+  async function handleSetup(walletAddress?: PublicKey) {
     setBusy("Setting up demo");
     try {
-      const d = await setupDemo((msg, sig) => log(msg, sig ? "ok" : "info", sig));
+      const d = await setupDemo((msg, sig) => log(msg, sig ? "ok" : "info", sig), walletAddress);
       setDemo(d);
       setRole("manager");
     } catch (e) {
@@ -352,6 +354,31 @@ export default function Dashboard() {
 
   async function vote(p: ProposalView, approve: boolean) {
     if (!demo || typeof role !== "number") return;
+    const wf = demo.walletFlat;
+    if (wf && role === wf.flatNo) {
+      // This flat belongs to the visitor's own wallet: the app has no key, the wallet signs.
+      await run(
+        "Waiting for your wallet",
+        async () => {
+          const { publicKey, program } = await connectBrowserWallet();
+          if (!publicKey.equals(wf.owner)) {
+            throw new Error(`The connected wallet is not the registered owner of flat ${wf.flatNo}. Switch accounts in your wallet.`);
+          }
+          return program.methods
+            .castVote(approve)
+            .accountsPartial({
+              voter: publicKey,
+              apartment: demo.apartment,
+              proposal: p.address,
+              flat: pda.flat(demo.apartment, wf.flatNo),
+              voteRecord: pda.vote(p.address, wf.flatNo),
+            })
+            .rpc();
+        },
+        `Flat ${wf.flatNo} voted ${approve ? "YES" : "NO"} on proposal #${p.id}, signed in your wallet.`,
+      );
+      return;
+    }
     const kp = demo.residents[role - 1];
     await run(
       "Vote",
@@ -488,14 +515,15 @@ export default function Dashboard() {
     if (!demo) return;
     const m = demo.manager;
     setBusy("Attack");
-    log("The manager tries to add a fake 6th flat to gain an extra vote…", "info");
+    const fakeNo = flatCount(demo) + 1;
+    log(`The manager tries to add a fake flat ${fakeNo} to gain an extra vote…`, "info");
     try {
       await programFor(m)
-        .methods.registerFlat(FLAT_COUNT + 1, Keypair.generate().publicKey)
+        .methods.registerFlat(fakeNo, Keypair.generate().publicKey)
         .accountsPartial({
           manager: m.publicKey,
           apartment: demo.apartment,
-          flat: pda.flat(demo.apartment, FLAT_COUNT + 1),
+          flat: pda.flat(demo.apartment, fakeNo),
         })
         .rpc();
       log("UNEXPECTED: the fake flat was added!", "err");
@@ -582,6 +610,7 @@ export default function Dashboard() {
                 ettnFirstUse={ettnFirstUse}
                 contentFirstUse={contentFirstUse}
                 busy={busy}
+                walletFlatNo={demo.walletFlat?.flatNo}
                 supplierName={supplierName}
                 onVote={vote}
                 onExecute={execute}
@@ -589,7 +618,12 @@ export default function Dashboard() {
               />
 
               {role === "manager" ? (
-                <AttackCard busy={busy} onWithdraw={attackWithdraw} onFakeFlat={attackFakeFlat} />
+                <AttackCard
+                  busy={busy}
+                  fakeFlatNo={flatCount(demo) + 1}
+                  onWithdraw={attackWithdraw}
+                  onFakeFlat={attackFakeFlat}
+                />
               ) : (
                 <p className="text-sm text-slate-500">
                   Want to see the contract stop a dishonest manager? Switch to{" "}
@@ -621,11 +655,16 @@ function Header(props: {
   const { demo, role, setRole, onReset } = props;
   const roles: { key: Role; label: string; title: string }[] = [
     { key: "manager", label: "Manager", title: "Proposes payments; cannot spend alone" },
-    ...Array.from({ length: FLAT_COUNT }, (_, i) => ({
-      key: (i + 1) as Role,
-      label: `Flat ${i + 1}`,
-      title: `Resident of flat ${i + 1}: one vote`,
-    })),
+    ...Array.from({ length: demo ? flatCount(demo) : FLAT_COUNT }, (_, i) => {
+      const isWallet = demo?.walletFlat?.flatNo === i + 1;
+      return {
+        key: (i + 1) as Role,
+        label: isWallet ? `Flat ${i + 1} · your wallet` : `Flat ${i + 1}`,
+        title: isWallet
+          ? `Flat ${i + 1} belongs to your own wallet: every vote is signed there`
+          : `Resident of flat ${i + 1}: one vote`,
+      };
+    }),
     { key: "observer", label: "Auditor", title: "Read-only view, anyone can do this" },
   ];
   return (
@@ -668,7 +707,17 @@ function Header(props: {
   );
 }
 
-function SetupCard({ onSetup, busy }: { onSetup: () => void; busy: string | null }) {
+function SetupCard({ onSetup, busy }: { onSetup: (wallet?: PublicKey) => void; busy: string | null }) {
+  const [address, setAddress] = useState("");
+  let wallet: PublicKey | undefined;
+  let addressError = "";
+  if (address.trim()) {
+    try {
+      wallet = new PublicKey(address.trim());
+    } catch {
+      addressError = "That is not a valid Solana address.";
+    }
+  }
   const steps = [
     ["Accounts", "A manager and 5 residents get demo accounts."],
     ["Test lira", "Test money is created (tTRY stands in for Turkish lira; 1 tTRY = ₺1)."],
@@ -696,9 +745,27 @@ function SetupCard({ onSetup, busy }: { onSetup: () => void; busy: string | null
           </li>
         ))}
       </ol>
+      <div className="mt-5 rounded-xl border border-slate-200 p-4">
+        <label className="block text-sm font-medium text-slate-800" htmlFor="wallet-flat">
+          Optional: register your own wallet as flat 6
+        </label>
+        <p className="mt-0.5 text-xs text-slate-500">
+          The building then has 6 flats (4 approvals needed). Flat 6&apos;s votes can only be signed in your wallet
+          (e.g. Phantom set to Devnet); this app never holds its key.
+        </p>
+        <input
+          id="wallet-flat"
+          value={address}
+          onChange={(e) => setAddress(e.target.value)}
+          placeholder="Wallet address (public key)"
+          spellCheck={false}
+          className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+        />
+        {addressError && <p className="mt-1 text-xs font-medium text-red-700">{addressError}</p>}
+      </div>
       <button
-        onClick={onSetup}
-        disabled={!!busy}
+        onClick={() => onSetup(wallet)}
+        disabled={!!busy || !!addressError}
         className="mt-6 rounded-xl bg-emerald-700 px-5 py-3 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
       >
         {busy ? "Setting up… (about 30–60 s)" : "Set up demo building"}
@@ -735,7 +802,7 @@ function GuideCard({ state, role, setRole }: { state: ChainState; role: Role; se
           a flat, review the receipt and press <b>Approve</b>, then switch to the next flat.
         </>
       );
-      const nextFlat = typeof role === "number" ? (role % FLAT_COUNT) + 1 : 1;
+      const nextFlat = typeof role === "number" ? (role % state.totalFlats) + 1 : 1;
       action = <GuideButton onClick={() => setRole(nextFlat)}>Switch to Flat {nextFlat}</GuideButton>;
     } else {
       step = 3;
@@ -1222,6 +1289,7 @@ function ProposalsList(props: {
   ettnFirstUse: Record<string, number>;
   contentFirstUse: Record<string, number>;
   busy: string | null;
+  walletFlatNo?: number;
   supplierName: (pk: PublicKey) => string;
   onVote: (p: ProposalView, approve: boolean) => void;
   onExecute: (p: ProposalView) => void;
@@ -1236,6 +1304,7 @@ function ProposalsList(props: {
     ettnFirstUse,
     contentFirstUse,
     busy,
+    walletFlatNo,
     supplierName,
     onVote,
     onExecute,
@@ -1435,6 +1504,11 @@ function ProposalsList(props: {
                           )}
                           {typeof role === "number" && p.myVote !== null && (
                             <span className="text-sm text-slate-600">You have voted.</span>
+                          )}
+                          {role === walletFlatNo && p.myVote === null && (
+                            <span className="w-full text-xs text-slate-500">
+                              This vote is signed in your own wallet. Nobody else can cast it.
+                            </span>
                           )}
                           {role === "manager" && (
                             <span className="text-xs text-slate-500">Managers don&apos;t vote. Switch to a flat.</span>
@@ -1757,7 +1831,17 @@ function VoteBar({ yes, no, total, threshold }: { yes: number; no: number; total
 
 // --- Attack attempts ---
 
-function AttackCard({ busy, onWithdraw, onFakeFlat }: { busy: string | null; onWithdraw: () => void; onFakeFlat: () => void }) {
+function AttackCard({
+  busy,
+  fakeFlatNo,
+  onWithdraw,
+  onFakeFlat,
+}: {
+  busy: string | null;
+  fakeFlatNo: number;
+  onWithdraw: () => void;
+  onFakeFlat: () => void;
+}) {
   return (
     <section className="rounded-2xl border border-red-200 bg-red-50 p-6">
       <h2 className="text-lg font-bold text-red-900">Dishonest manager test</h2>
@@ -1778,7 +1862,7 @@ function AttackCard({ busy, onWithdraw, onFakeFlat }: { busy: string | null; onW
           disabled={!!busy}
           className="rounded-xl border border-red-300 bg-white px-4 py-2 text-sm font-semibold text-red-800 hover:bg-red-100 disabled:opacity-40"
         >
-          Add a fake 6th flat
+          Add a fake flat {fakeFlatNo}
         </button>
       </div>
     </section>

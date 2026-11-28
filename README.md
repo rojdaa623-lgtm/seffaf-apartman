@@ -250,6 +250,10 @@ What a resident has to trust, and what they can check for themselves.
 | **Demo wallets** live in the browser and are funded by a sponsor wallet | Demo convenience only | Embedded wallets (phone login) per resident |
 | **Invoice authenticity** is checked offline (QR consistency) | A perfectly forged QR would pass | Fetch the invoice from e-invoice integrator APIs by ETTN (see below) |
 
+### Voting with your own wallet
+
+When setting up the demo you can enter your own wallet address (e.g. Phantom on Devnet). The building is then created with **6 flats** and flat 6 is registered to that address, before setup is locked; flats can never be added afterwards, which is exactly what the *fake flat* test checks. The app holds no key for flat 6: voting as flat 6 asks your wallet to sign `cast_vote`, and the program accepts the vote only if the signer is the flat's registered owner. Without your wallet's signature, flat 6 cannot vote. The sponsor sends the address a little devnet SOL for the vote fees, and the manager pays flat 6's demo dues on its behalf.
+
 ### Vote privacy and when a vote is decided
 
 - **Privacy.** The app never shows who voted how: residents see only totals ("3 Yes · 1 No · 1 not voted"), and a flat sees only that it has voted. **On-chain, votes are public:** each `VoteRecord` stores the flat number, the voter's wallet address, yes/no and the time, and the transaction log names the flat. Anyone reading the chain can link a vote to a flat's wallet. Fully secret ballots (e.g. encrypted or zero-knowledge voting) are on the roadmap.

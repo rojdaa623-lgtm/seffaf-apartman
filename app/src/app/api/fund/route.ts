@@ -19,7 +19,7 @@ import {
 
 const MANAGER_SOL = 0.15; // rent for apartment, vault, mint, flat and proposal accounts
 const RESIDENT_SOL = 0.02; // vote records and transaction fees
-const MAX_RESIDENTS = 5;
+const MAX_RESIDENTS = 6; // 5 demo flats + an optional flat owned by the visitor's wallet
 
 // Basic abuse protection (per server instance): 3 setups per IP per hour.
 const hits = new Map<string, number[]>();

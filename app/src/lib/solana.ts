@@ -59,6 +59,41 @@ function keypairWallet(kp: Keypair) {
   };
 }
 
+/** A browser wallet such as Phantom or Solflare, as injected into the page. */
+type InjectedWallet = {
+  connect: () => Promise<{ publicKey: { toBase58(): string } }>;
+  signTransaction<T extends Transaction | VersionedTransaction>(tx: T): Promise<T>;
+  signAllTransactions<T extends Transaction | VersionedTransaction>(txs: T[]): Promise<T[]>;
+};
+
+function injectedWallet(): InjectedWallet | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as {
+    phantom?: { solana?: InjectedWallet };
+    solflare?: InjectedWallet;
+    solana?: InjectedWallet;
+  };
+  return w.phantom?.solana ?? w.solflare ?? w.solana ?? null;
+}
+
+/**
+ * Connects the visitor's own wallet and returns a program client that asks THAT wallet to sign.
+ * The app never sees the wallet's private key: every transaction is approved in the wallet.
+ */
+export async function connectBrowserWallet(): Promise<{ publicKey: PublicKey; program: Program<SeffafApartman> }> {
+  const w = injectedWallet();
+  if (!w) throw new Error("No Solana wallet found in this browser. Install Phantom and set it to Devnet.");
+  const { publicKey: raw } = await w.connect();
+  const publicKey = new PublicKey(raw.toBase58());
+  const wallet = {
+    publicKey,
+    signTransaction: <T extends Transaction | VersionedTransaction>(tx: T) => w.signTransaction(tx),
+    signAllTransactions: <T extends Transaction | VersionedTransaction>(txs: T[]) => w.signAllTransactions(txs),
+  };
+  const provider = new AnchorProvider(connection, wallet, { commitment: "confirmed" });
+  return { publicKey, program: new Program<SeffafApartman>(idlJson as SeffafApartman, provider) };
+}
+
 export function programFor(kp: Keypair): Program<SeffafApartman> {
   const provider = new AnchorProvider(connection, keypairWallet(kp), {
     commitment: "confirmed",
