@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main, preview]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  program:
+    name: Solana program tests (LiteSVM)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: anchor
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Solana CLI (Agave, stable)
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: anchor
+
+      - name: Build the program (SBF)
+        run: cargo build-sbf --manifest-path programs/seffaf_apartman/Cargo.toml
+
+      - name: Run the program tests
+        run: cargo test --manifest-path programs/seffaf_apartman/Cargo.toml -- --test-threads=4
+
+  web:
+    name: Web app type check and lint
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm install --no-audit --no-fund
+      - run: npx tsc --noEmit
+      - run: npx eslint src
+
+  sponsor:
+    name: Sponsor endpoint attack tests (live site)
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/sponsor_attack_tests.py https://seffaf-apartman.vercel.app

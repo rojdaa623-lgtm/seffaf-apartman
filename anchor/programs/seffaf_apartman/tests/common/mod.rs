@@ -50,7 +50,7 @@ pub fn send(svm: &mut LiteSVM, ixs: &[Instruction], signers: &[&Keypair]) -> Tra
 pub fn expect_ok(res: TransactionResult) {
     if let Err(e) = res {
         panic!(
-            "Islem basarili olmaliydi.\nHata: {:?}\nLoglar:\n{}",
+            "The transaction should have succeeded.\nError: {:?}\nLogs:\n{}",
             e.err,
             e.meta.logs.join("\n")
         );
@@ -61,7 +61,7 @@ pub fn expect_ok(res: TransactionResult) {
 pub fn expect_err(res: TransactionResult, needle: &str) {
     match res {
         Ok(meta) => panic!(
-            "Islem '{}' hatasiyla basarisiz olmaliydi ama basarili oldu.\nLoglar:\n{}",
+            "The transaction should have failed with '{}' but succeeded.\nLogs:\n{}",
             needle,
             meta.logs.join("\n")
         ),
@@ -69,7 +69,7 @@ pub fn expect_err(res: TransactionResult, needle: &str) {
             let logs = e.meta.logs.join("\n");
             assert!(
                 logs.contains(needle),
-                "Beklenen hata '{}' bulunamadi.\nHata: {:?}\nLoglar:\n{}",
+                "Expected error '{}' not found.\nError: {:?}\nLogs:\n{}",
                 needle,
                 e.err,
                 logs
@@ -131,7 +131,7 @@ impl TestEnv {
         let ix = Instruction::new_with_bytes(
             program_id,
             &seffaf_apartman::instruction::InitApartment {
-                name: "Test Apartmani".to_string(),
+                name: "Test Apartment".to_string(),
                 total_flats,
                 monthly_dues: 1000 * TL,
                 voting_period: VOTING_PERIOD,
