@@ -26,6 +26,7 @@ import {
   programFor,
   sendAndConfirmTransaction,
   explorerAddress,
+  explorerTx,
   PROGRAM_ID,
   short,
 } from "@/lib/solana";
@@ -219,10 +220,11 @@ export default function Dashboard() {
     setNotice({ time, msg, sig, kind });
   }, []);
 
-  // Successful results disappear by themselves; errors stay until closed.
+  // Successful results disappear by themselves (later when they carry an Explorer link, so it
+  // can be opened); errors stay until closed.
   useEffect(() => {
     if (!notice || notice.kind === "err") return;
-    const t = setTimeout(() => setNotice(null), 6000);
+    const t = setTimeout(() => setNotice(null), notice.sig ? 30000 : 6000);
     return () => clearTimeout(t);
   }, [notice]);
 
@@ -2592,7 +2594,20 @@ function Notice({ notice, busy, onClose }: { notice: LogEntry | null; busy: stri
         <span className={`mt-0.5 shrink-0 ${color} ${busy ? "animate-pulse" : ""}`}>
           <Icon name={icon} className="h-5 w-5" />
         </span>
-        <span className="min-w-0 flex-1">{busy && !notice ? `${busy}…` : notice?.msg}</span>
+        <span className="min-w-0 flex-1">
+          {busy && !notice ? `${busy}…` : notice?.msg}
+          {!busy && notice?.sig && (
+            <a
+              href={explorerTx(notice.sig)}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-1 flex items-center gap-1 text-xs font-semibold text-emerald-700 underline decoration-emerald-300 underline-offset-2 hover:text-emerald-900"
+            >
+              View this transaction on Solana Explorer
+              <Icon name="external" className="h-3.5 w-3.5" />
+            </a>
+          )}
+        </span>
         {!busy && (
           <button onClick={onClose} className="shrink-0 text-slate-400 hover:text-slate-700" aria-label="Dismiss">
             <Icon name="x" className="h-4 w-4" />
