@@ -165,7 +165,7 @@ export default function WalletButton(props: {
           onClick={() => setMenuOpen((o) => !o)}
           aria-expanded={menuOpen}
           aria-haspopup="menu"
-          className="flex items-center gap-2 rounded-full border border-slate-200 bg-white py-1 pl-1 pr-3 text-sm font-semibold text-slate-800 shadow-sm hover:bg-slate-50"
+          className="flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white pl-1.5 pr-3 text-sm font-semibold text-slate-800 shadow-sm transition hover:bg-slate-50"
         >
           <WalletIcon name={wallet.name} icon={wallet.icon} size={26} demo={wallet.demo} />
           <span>
@@ -179,7 +179,7 @@ export default function WalletButton(props: {
             setError("");
             setPickerOpen(true);
           }}
-          className="rounded-full bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-800"
+          className="h-10 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-800"
         >
           Connect
         </button>

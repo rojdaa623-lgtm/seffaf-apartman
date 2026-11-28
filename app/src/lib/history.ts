@@ -4,10 +4,14 @@
  * Completed transactions of the shared vault, read straight from the chain: every dues payment
  * into the vault and every approved payment out of it, with its date and amount.
  * Nothing here comes from the app's own records, so anyone can check it on a block explorer.
+ *
+ * Public test-network RPCs rate-limit hard (HTTP 429), so transactions are read one at a time,
+ * a rate-limited read stops the round instead of waiting, and the next poll continues where this
+ * one stopped. Parsed transactions never change, so they are also kept in this browser.
  */
 
-import type { ParsedTransactionWithMeta, PartiallyDecodedInstruction, PublicKey } from "@solana/web3.js";
-import { PROGRAM_ID, connection } from "./solana";
+import { Connection, type ParsedTransactionWithMeta, type PartiallyDecodedInstruction, type PublicKey } from "@solana/web3.js";
+import { PROGRAM_ID, RPC_URL } from "./solana";
 
 export type VaultTx = {
   signature: string;
@@ -19,8 +23,29 @@ export type VaultTx = {
   accounts: string[];
 };
 
-/** Parsed transactions never change, so each signature is looked up only once. */
-const cache = new Map<string, VaultTx | null>();
+// Fail fast on 429 instead of web3.js's built-in exponential back-off.
+const rpc = new Connection(RPC_URL, { commitment: "confirmed", disableRetryOnRateLimit: true });
+
+const STORE_KEY = "seffaf-apartman-vault-tx-v1";
+/** signature -> parsed row, or null when the transaction did not change the vault balance. */
+const cache = new Map<string, VaultTx | null>(loadStore());
+let inFlight: Promise<VaultTx[]> | null = null;
+
+function loadStore(): [string, VaultTx | null][] {
+  try {
+    return Object.entries(JSON.parse(localStorage.getItem(STORE_KEY) ?? "{}"));
+  } catch {
+    return [];
+  }
+}
+
+function saveStore() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(Object.fromEntries(cache)));
+  } catch {
+    /* storage unavailable: the cache lives for this page only */
+  }
+}
 
 function parse(signature: string, tx: ParsedTransactionWithMeta | null, vault: string): VaultTx | null {
   if (!tx?.meta || tx.meta.err) return null;
@@ -37,22 +62,36 @@ function parse(signature: string, tx: ParsedTransactionWithMeta | null, vault: s
   return { signature, time: tx.blockTime ?? null, delta, accounts };
 }
 
-/** Newest first. Only signatures not seen before are fetched. */
-export async function fetchVaultHistory(vault: PublicKey): Promise<VaultTx[]> {
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function load(vault: PublicKey, onProgress?: (rows: VaultTx[]) => void): Promise<VaultTx[]> {
   const v = vault.toBase58();
-  const sigs = (await connection.getSignaturesForAddress(vault, { limit: 100 }, "confirmed")).filter((s) => !s.err);
+  const sigs = (await rpc.getSignaturesForAddress(vault, { limit: 100 }, "confirmed")).filter((s) => !s.err);
+  const rows = () => sigs.map((s) => cache.get(s.signature)).filter((t): t is VaultTx => !!t);
   const todo = sigs.map((s) => s.signature).filter((s) => !cache.has(s));
-  // Small batches: public test-network RPCs rate-limit bursts.
-  for (let i = 0; i < todo.length; i += 4) {
-    const batch = todo.slice(i, i + 4);
-    const txs = await Promise.all(
-      batch.map((s) =>
-        connection.getParsedTransaction(s, { commitment: "confirmed", maxSupportedTransactionVersion: 0 }).catch(() => undefined),
-      ),
-    );
-    batch.forEach((s, j) => {
-      if (txs[j] !== undefined) cache.set(s, parse(s, txs[j], v)); // undefined = failed, retry later
-    });
+  // Show what is known right away, unless nothing is parsed yet (then "No transactions" would be wrong).
+  if (rows().length > 0 || todo.length === 0) onProgress?.(rows());
+  for (const s of todo) {
+    let tx: ParsedTransactionWithMeta | null;
+    try {
+      tx = await rpc.getParsedTransaction(s, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+    } catch {
+      break; // rate-limited: continue on the next poll
+    }
+    if (!tx) continue; // not visible yet on this RPC node: try again next time
+    cache.set(s, parse(s, tx, v));
+    saveStore();
+    if (rows().length > 0) onProgress?.(rows());
+    await sleep(150);
   }
-  return sigs.map((s) => cache.get(s.signature)).filter((t): t is VaultTx => !!t);
+  const result = rows();
+  // Nothing parsed yet because the network refused: report it instead of showing an empty list.
+  if (result.length === 0 && todo.some((s) => !cache.has(s))) throw new Error("Rate-limited; will retry");
+  return result;
+}
+
+/** Newest first. Only signatures not seen before are fetched; partial results arrive via `onProgress`. */
+export function fetchVaultHistory(vault: PublicKey, onProgress?: (rows: VaultTx[]) => void): Promise<VaultTx[]> {
+  if (!inFlight) inFlight = load(vault, onProgress).finally(() => (inFlight = null));
+  return inFlight;
 }

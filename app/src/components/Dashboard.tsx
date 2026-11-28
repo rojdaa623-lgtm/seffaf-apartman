@@ -42,6 +42,7 @@ import {
   setupDemo,
 } from "@/lib/demo";
 import Logo from "./Logo";
+import { Badge, Button, Card, CardHeader, EmptyState, Icon, IconName, IconTile, Skeleton, StatTile } from "./ui";
 import WalletButton from "./WalletButton";
 import { ConnectedWallet, demoWallet, rememberWallet, shortAddress } from "@/lib/wallets";
 import { sendSponsored, voteRentRefund } from "@/lib/sponsor";
@@ -186,6 +187,7 @@ export default function Dashboard() {
   const [demo, setDemo] = useState<Demo | null>(() => loadDemo());
   const [state, setState] = useState<ChainState | null>(null);
   const [history, setHistory] = useState<VaultTx[] | null>(null);
+  const [historyError, setHistoryError] = useState(false);
   const [netError, setNetError] = useState<string | null>(null);
   const [notice, setNotice] = useState<LogEntry | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -308,9 +310,19 @@ export default function Dashboard() {
       setNetError(null);
 
       // Completed transactions of the vault (only new ones are fetched).
-      fetchVaultHistory(demo.vault)
-        .then(setHistory)
-        .catch(() => {});
+      const showHistory = (h: VaultTx[]) => {
+        setHistory(h);
+        setHistoryError(false);
+      };
+      fetchVaultHistory(demo.vault, showHistory)
+        .then((h) => {
+          setHistory(h);
+          setHistoryError(false);
+        })
+        .catch((e) => {
+          console.warn("Vault history:", e);
+          setHistoryError(true); // public test-network RPCs rate-limit; the next poll retries
+        });
 
       // Fetch receipt previews this browser doesn't have from the server.
       const toAsk = proposals
@@ -667,14 +679,42 @@ export default function Dashboard() {
   };
 
   const ready = demo && state;
+  const proposalsList = (mode: "manager" | "resident") =>
+    state && (
+      <ProposalsList
+        mode={mode}
+        state={state}
+        receipts={receipts}
+        verified={verified}
+        ettnFirstUse={ettnFirstUse}
+        contentFirstUse={contentFirstUse}
+        busy={busy}
+        supplierName={supplierName}
+        onVote={vote}
+        onExecute={execute}
+        onCancel={cancel}
+      />
+    );
+  const transactions = (title?: string) =>
+    demo &&
+    state && (
+      <TransactionsCard
+        history={history}
+        historyError={historyError}
+        state={state}
+        demo={demo}
+        supplierName={supplierName}
+        title={title}
+      />
+    );
 
   return (
     // translate="no": browser auto-translation rewrites text nodes React manages and crashes the app.
-    <div className="min-h-screen bg-slate-50 text-slate-900" translate="no">
+    <div className="min-h-screen bg-[#f6f7f9] text-slate-900" translate="no" lang="en">
       <Header
-        demo={demo}
+        buildingName={state?.name ?? null}
         view={view}
-        onReset={handleReset}
+        onReset={demo ? handleReset : null}
         walletSlot={
           <WalletButton
             wallet={wallet}
@@ -687,21 +727,27 @@ export default function Dashboard() {
         }
       />
 
-      <main className="mx-auto max-w-5xl px-4 py-6 pb-24">
+      <main className="mx-auto max-w-6xl px-4 pb-28 pt-8 sm:px-6">
         <div className="min-w-0 space-y-6">
           {!demo && <SetupCard onSetup={handleSetup} busy={busy} connected={wallet && !wallet.demo ? wallet.publicKey : null} />}
 
           {demo && netError && (
-            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">{netError}</div>
+            <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              <Icon name="alert" className="mt-0.5 h-5 w-5 shrink-0" />
+              <span>{netError}</span>
+            </div>
           )}
 
-          {demo && !state && !netError && (
-            <p className="rounded-xl border border-slate-200 bg-white p-6 text-slate-500">Loading the building…</p>
-          )}
+          {demo && !state && !netError && <LoadingDashboard />}
 
           {/* Nobody (or a stranger) connected: choose who you are. */}
           {ready && (!wallet || role === "visitor") && (
             <>
+              <PageTitle
+                eyebrow={state.name}
+                title={wallet ? "This wallet has no role here" : "Who are you?"}
+                subtitle="Connect as the manager or a resident. The app reads the building on-chain and opens your page."
+              />
               <ConnectCard
                 state={state}
                 demo={demo}
@@ -710,53 +756,90 @@ export default function Dashboard() {
                 onConnect={connectAs}
                 onOpenPicker={() => openPicker(null)}
               />
-              <Overview state={state} />
-              <TransactionsCard history={history} state={state} demo={demo} supplierName={supplierName} />
+              <Kpis state={state} />
+              {transactions()}
             </>
           )}
 
-          {/* A page for a role the connected account doesn't have. */}
-          {ready && wallet && role !== "visitor" && role !== null && view !== "home" &&
+          {/* A page for a role the connected account doesn't have: the redirect is on its way. */}
+          {ready &&
+            wallet &&
+            role !== "visitor" &&
+            role !== null &&
+            view !== "home" &&
             ((view === "manager" && role !== "manager") || (view === "resident" && typeof role !== "number")) && (
-              <p className="rounded-xl border border-slate-200 bg-white p-6 text-slate-500">Opening your page…</p>
+              <LoadingDashboard />
             )}
 
           {ready && role === "manager" && view === "manager" && (
             <>
+              <PageTitle
+                eyebrow={`${state.name} · Manager`}
+                title="Building dashboard"
+                subtitle="Add invoices for the flats to approve, and pay the ones they approve."
+                action={
+                  <Button
+                    icon="receipt"
+                    onClick={() => document.getElementById("add-invoice")?.scrollIntoView({ behavior: "smooth" })}
+                  >
+                    Add invoice
+                  </Button>
+                }
+              />
               <GuideCard state={state} role={role} demoAccounts={demoAccounts} onConnect={connectAs} />
-              <Overview state={state} />
-              <NewPaymentCard
-                demo={demo}
-                vault={state.vault}
-                proposals={state.proposals}
-                ettnFirstUse={ettnFirstUse}
-                contentFirstUse={contentFirstUse}
-                busy={busy}
-                onCreate={createPayment}
-              />
-              <ProposalsList mode="manager" state={state} receipts={receipts} verified={verified} ettnFirstUse={ettnFirstUse} contentFirstUse={contentFirstUse} busy={busy} supplierName={supplierName} onVote={vote} onExecute={execute} onCancel={cancel} />
-              <TransactionsCard history={history} state={state} demo={demo} supplierName={supplierName} />
-              <AttackCard
-                busy={busy}
-                fakeFlatNo={flatCount(demo) + 1}
-                onWithdraw={attackWithdraw}
-                onFakeFlat={attackFakeFlat}
-              />
+              <Kpis state={state} />
+              <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+                <div className="min-w-0 space-y-6">
+                  {proposalsList("manager")}
+                  <NewPaymentCard
+                    demo={demo}
+                    vault={state.vault}
+                    proposals={state.proposals}
+                    ettnFirstUse={ettnFirstUse}
+                    contentFirstUse={contentFirstUse}
+                    busy={busy}
+                    onCreate={createPayment}
+                  />
+                </div>
+                <div className="min-w-0 space-y-6">
+                  {transactions()}
+                  <AttackCard
+                    busy={busy}
+                    fakeFlatNo={flatCount(demo) + 1}
+                    onWithdraw={attackWithdraw}
+                    onFakeFlat={attackFakeFlat}
+                  />
+                </div>
+              </div>
             </>
           )}
 
           {ready && typeof role === "number" && view === "resident" && wallet && (
             <>
-              <GuideCard state={state} role={role} demoAccounts={demoAccounts} onConnect={connectAs} />
-              <ResidentCard
-                flat={state.flats.find((f) => f.no === role)!}
-                ownWallet={!wallet.demo}
-                busy={busy}
-                onPay={payDues}
+              <PageTitle
+                eyebrow={`${state.name} · Resident`}
+                title={`Flat ${role}`}
+                subtitle="Pay your dues and approve or reject the building's payments."
+                action={
+                  <Button icon="wallet" onClick={payDues} disabled={!!busy}>
+                    Pay dues
+                  </Button>
+                }
               />
-              <Overview state={state} />
-              <ProposalsList mode="resident" state={state} receipts={receipts} verified={verified} ettnFirstUse={ettnFirstUse} contentFirstUse={contentFirstUse} busy={busy} supplierName={supplierName} onVote={vote} onExecute={execute} onCancel={cancel} />
-              <TransactionsCard history={history} state={state} demo={demo} supplierName={supplierName} />
+              <GuideCard state={state} role={role} demoAccounts={demoAccounts} onConnect={connectAs} />
+              <Kpis state={state} />
+              <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+                <div className="min-w-0 space-y-6">{proposalsList("resident")}</div>
+                <div className="min-w-0 space-y-6">
+                  <ResidentCard
+                    flat={state.flats.find((f) => f.no === role)!}
+                    ownWallet={!wallet.demo}
+                    busy={busy}
+                    onPay={payDues}
+                  />
+                  {transactions()}
+                </div>
+              </div>
             </>
           )}
         </div>
@@ -770,31 +853,43 @@ export default function Dashboard() {
 // Parts
 // ---------------------------------------------------------------------------
 
-function Header(props: { demo: Demo | null; view: View; onReset: () => void; walletSlot: React.ReactNode }) {
-  const { demo, view, onReset, walletSlot } = props;
-  const page = view === "manager" ? "Manager" : view === "resident" ? "Resident" : null;
+function Header(props: {
+  buildingName: string | null;
+  view: View;
+  onReset: (() => void) | null;
+  walletSlot: React.ReactNode;
+}) {
+  const { buildingName, view, onReset, walletSlot } = props;
   return (
-    <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-4 px-4 py-4">
-        <Link href="/" className="flex items-center gap-3" title="Back to the overview">
-          <Logo />
-          <div>
-            <h1 className="text-lg font-bold leading-tight">Şeffaf Apartman</h1>
-            <p className="text-xs text-slate-500">Transparent apartment dues</p>
-          </div>
+    <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/85 backdrop-blur">
+      <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 px-4 sm:px-6">
+        <Link href="/" className="flex items-center gap-2.5" title="Back to the overview">
+          <Logo size={32} />
+          <span className="hidden text-[15px] font-semibold tracking-tight sm:block">Şeffaf Apartman</span>
         </Link>
-        {page && (
-          <span
-            className={`rounded-full px-3 py-1 text-xs font-semibold ${
-              view === "manager" ? "bg-violet-100 text-violet-800" : "bg-emerald-100 text-emerald-800"
-            }`}
-          >
-            {page} page
-          </span>
+        {buildingName && (
+          <>
+            <span className="hidden h-6 w-px bg-slate-200 md:block" />
+            <span className="hidden items-center gap-2 text-sm text-slate-600 md:flex">
+              <Icon name="home" className="h-4 w-4 text-slate-400" />
+              {buildingName}
+              <Badge tone="violet">Devnet</Badge>
+            </span>
+          </>
         )}
-        <div className="ml-auto flex items-center gap-3">
-          {demo && (
-            <button onClick={onReset} className="text-xs text-slate-400 hover:text-red-600">
+        {view !== "home" && (
+          <Badge tone={view === "manager" ? "violet" : "emerald"} dot>
+            {view === "manager" ? "Manager page" : "Resident page"}
+          </Badge>
+        )}
+        <div className="ml-auto flex items-center gap-1.5">
+          {onReset && (
+            <button
+              onClick={onReset}
+              title="Reset the demo"
+              className="hidden h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-red-600 sm:flex"
+            >
+              <Icon name="reset" className="h-4 w-4" />
               Reset demo
             </button>
           )}
@@ -802,6 +897,37 @@ function Header(props: { demo: Demo | null; view: View; onReset: () => void; wal
         </div>
       </div>
     </header>
+  );
+}
+
+function PageTitle(props: { eyebrow: string; title: string; subtitle: string; action?: React.ReactNode }) {
+  const { eyebrow, title, subtitle, action } = props;
+  return (
+    <div className="flex flex-wrap items-end justify-between gap-4">
+      <div className="min-w-0">
+        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-emerald-700">{eyebrow}</p>
+        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 sm:text-[28px]">{title}</h1>
+        <p className="mt-1 text-sm text-slate-500">{subtitle}</p>
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function LoadingDashboard() {
+  return (
+    <div className="space-y-6" aria-busy="true" aria-label="Loading the building">
+      <div className="space-y-2">
+        <Skeleton className="h-3 w-40" />
+        <Skeleton className="h-7 w-64" />
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <Skeleton key={i} className="h-[116px] rounded-2xl" />
+        ))}
+      </div>
+      <Skeleton className="h-64 rounded-2xl" />
+    </div>
   );
 }
 
@@ -824,67 +950,66 @@ function SetupCard({
       addressError = "That is not a valid Solana address.";
     }
   }
-  const steps = [
-    ["Accounts", "A manager and 5 residents get demo accounts."],
-    ["Test lira", "Test money is created (tTRY stands in for Turkish lira; 1 tTRY = ₺1)."],
-    ["Shared vault", "The building and its shared vault are created. No person holds the vault's key."],
-    ["Flats + lock", "5 flats are registered and setup is locked, so no fake flats can be added later."],
-    ["Dues", "Each flat pays 1,000 tTRY into the vault."],
+  const steps: [IconName, string, string][] = [
+    ["users", "Accounts", "A manager and 5 residents get demo accounts."],
+    ["sparkles", "Test lira", "tTRY stands in for Turkish lira (1 tTRY = ₺1)."],
+    ["vault", "Shared vault", "Owned by the program. No person holds its key."],
+    ["lock", "Flats + lock", "Flats registered, setup locked: no fake flats later."],
+    ["arrowIn", "Dues", "Each flat pays 1,000 tTRY into the vault."],
   ];
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-      <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Live demo</p>
-      <h2 className="mt-1 text-2xl font-bold">Set up a demo building</h2>
-      <p className="mt-2 max-w-2xl text-slate-600">
-        One click creates a 5-flat building on a public test network. No sign-up needed, only test money is used, and
-        the app pays every network fee.
-      </p>
-      <ol className="mt-5 grid gap-3 sm:grid-cols-2">
-        {steps.map(([t, d], i) => (
-          <li key={t} className="flex gap-3 rounded-xl bg-slate-50 p-3 text-sm">
-            <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-emerald-700 text-xs font-bold text-white">
-              {i + 1}
-            </span>
-            <span>
-              <b className="text-slate-900">{t}.</b> <span className="text-slate-600">{d}</span>
-            </span>
-          </li>
-        ))}
-      </ol>
-      <div className="mt-5 rounded-xl border border-slate-200 p-4">
-        <label className="block text-sm font-medium text-slate-800" htmlFor="wallet-flat">
-          Optional: register your own wallet as flat 6
-        </label>
-        <p className="mt-0.5 text-xs text-slate-500">
-          The building then has 6 flats (4 approvals needed). Flat 6&apos;s votes and dues can only be signed in your
-          wallet (e.g. Phantom set to Devnet); this app never holds its key, and your wallet pays no fees.
-        </p>
-        {connected && address.trim() !== connected.toBase58() && (
-          <button
-            onClick={() => setAddress(connected.toBase58())}
-            className="mt-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"
-          >
-            Use my connected wallet as flat 6
-          </button>
-        )}
-        <input
-          id="wallet-flat"
-          value={address}
-          onChange={(e) => setAddress(e.target.value)}
-          placeholder={connected ? "Or paste another wallet address" : "Connect a wallet (top right) or paste its address"}
-          spellCheck={false}
-          className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
-        />
-        {addressError && <p className="mt-1 text-xs font-medium text-red-700">{addressError}</p>}
-      </div>
-      <button
-        onClick={() => onSetup(wallet)}
-        disabled={!!busy || !!addressError}
-        className="mt-6 rounded-xl bg-emerald-700 px-5 py-3 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-      >
-        {busy ? "Setting up… (about 30–60 s)" : "Set up demo building"}
-      </button>
-    </section>
+    <div className="mx-auto max-w-3xl">
+      <PageTitle
+        eyebrow="Live demo · Solana devnet"
+        title="Set up a demo building"
+        subtitle="One click creates a building on a public test network. No sign-up, only test money, and the app pays every network fee."
+      />
+      <Card className="mt-6 overflow-hidden">
+        <ol className="grid gap-px bg-slate-100 sm:grid-cols-5">
+          {steps.map(([icon, t, d], i) => (
+            <li key={t} className="bg-white p-4">
+              <div className="flex items-center gap-2">
+                <IconTile name={icon} tone="emerald" size="sm" />
+                <span className="text-xs font-semibold text-slate-400">0{i + 1}</span>
+              </div>
+              <p className="mt-3 text-sm font-semibold text-slate-900">{t}</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-slate-500">{d}</p>
+            </li>
+          ))}
+        </ol>
+        <div className="border-t border-slate-100 p-5">
+          <label className="block text-sm font-semibold text-slate-800" htmlFor="wallet-flat">
+            Optional: your own wallet as flat 6
+          </label>
+          <p className="mt-0.5 text-xs text-slate-500">
+            The building then has 6 flats (4 approvals needed). Flat 6&apos;s votes and dues can only be signed in your
+            wallet (e.g. Phantom on Devnet). The app never holds its key, and your wallet pays no fees.
+          </p>
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+            <input
+              id="wallet-flat"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder={connected ? "Or paste another wallet address" : "Connect a wallet (top right) or paste its address"}
+              spellCheck={false}
+              className="h-10 min-w-0 flex-1 rounded-xl border border-slate-300 px-3 font-mono text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20"
+            />
+            {connected && address.trim() !== connected.toBase58() && (
+              <Button variant="soft" icon="wallet" onClick={() => setAddress(connected.toBase58())}>
+                Use my connected wallet
+              </Button>
+            )}
+          </div>
+          {addressError && <p className="mt-1 text-xs font-medium text-red-700">{addressError}</p>}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/60 p-5">
+          <p className="text-xs text-slate-500">Takes about 30–60 seconds on the public test network.</p>
+          <Button size="lg" icon="home" onClick={() => onSetup(wallet)} disabled={!!busy || !!addressError}>
+            {busy ? "Setting up…" : "Set up demo building"}
+          </Button>
+        </div>
+      </Card>
+    </div>
   );
 }
 
@@ -898,48 +1023,91 @@ function ConnectCard(props: {
   onOpenPicker: () => void;
 }) {
   const { state, demo, wallet, demoAccounts, onConnect, onOpenPicker } = props;
+  const manager = demoAccounts.find((d) => d.name === "Manager");
+  const flats = demoAccounts.filter((d) => d.name !== "Manager");
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-      {wallet ? (
-        <>
-          <h2 className="text-lg font-bold">This wallet is not part of {state.name}</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            <span className="font-mono">{shortAddress(wallet.publicKey)}</span> is neither the manager nor a flat
-            owner, so it can only see the public totals below. Switch to an account with a role:
-          </p>
-        </>
-      ) : (
-        <>
-          <h2 className="text-lg font-bold">Connect to continue</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            The app checks the connected address on-chain and opens the matching page: the{" "}
-            <b>Manager page</b> (add invoices, pay approved ones) or the <b>Resident page</b> (pay dues, approve or
-            reject payments). Pick a demo account, or connect your own wallet.
-          </p>
-        </>
+    <div className="space-y-4">
+      {wallet && (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          <Icon name="info" className="mt-0.5 h-5 w-5 shrink-0" />
+          <span>
+            <span className="font-mono">{shortAddress(wallet.publicKey)}</span> is neither the manager nor a flat owner
+            of {state.name}, so it only sees the public totals. Pick an account with a role below.
+          </span>
+        </div>
       )}
-      <div className="mt-4 flex flex-wrap gap-2">
-        {demoAccounts.map((d) => (
-          <button
-            key={d.name}
-            onClick={() => onConnect(d)}
-            className={`rounded-xl px-4 py-2 text-sm font-semibold ${
-              d.name === "Manager"
-                ? "bg-violet-700 text-white hover:bg-violet-800"
-                : "border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-            }`}
-          >
-            {d.name === "Manager" ? "Manager" : d.name}
-          </button>
-        ))}
-        <button
-          onClick={onOpenPicker}
-          className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50"
-        >
-          {demo.walletFlat ? `Flat ${demo.walletFlat.flatNo}: connect your wallet` : "Connect your own wallet"}
-        </button>
+      <div className="grid gap-4 md:grid-cols-2">
+        <Card className="flex flex-col p-5">
+          <div className="flex items-center gap-3">
+            <IconTile name="receipt" tone="violet" />
+            <div>
+              <p className="font-semibold text-slate-900">Manager</p>
+              <p className="text-sm text-slate-500">Adds invoices and pays the approved ones.</p>
+            </div>
+          </div>
+          <ul className="mt-4 space-y-1.5 text-sm text-slate-600">
+            {["Add an invoice with its receipt", "Pay a payment once the flats approve", "Try to cheat: the rules say no"].map((t) => (
+              <li key={t} className="flex items-center gap-2">
+                <Icon name="check" className="h-4 w-4 text-violet-600" />
+                {t}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-auto pt-5">
+            {manager && (
+              <Button variant="violet" className="w-full" onClick={() => onConnect(manager)}>
+                Continue as Manager
+              </Button>
+            )}
+          </div>
+        </Card>
+        <Card className="flex flex-col p-5">
+          <div className="flex items-center gap-3">
+            <IconTile name="users" tone="emerald" />
+            <div>
+              <p className="font-semibold text-slate-900">Resident</p>
+              <p className="text-sm text-slate-500">Pays dues and approves or rejects payments.</p>
+            </div>
+          </div>
+          <ul className="mt-4 space-y-1.5 text-sm text-slate-600">
+            {["Pay the monthly dues", "Check each receipt before voting", `One vote per flat, ${state.threshold} of ${state.totalFlats} needed`].map((t) => (
+              <li key={t} className="flex items-center gap-2">
+                <Icon name="check" className="h-4 w-4 text-emerald-600" />
+                {t}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-auto grid grid-cols-5 gap-2 pt-5">
+            {flats.map((d) => (
+              <button
+                key={d.name}
+                onClick={() => onConnect(d)}
+                className="h-10 rounded-xl bg-emerald-50 text-sm font-semibold text-emerald-800 ring-1 ring-inset ring-emerald-200 transition hover:bg-emerald-100"
+                title={`Continue as ${d.name}`}
+              >
+                {d.name.replace("Flat ", "")}
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-center text-xs text-slate-500">Choose a flat number</p>
+        </Card>
       </div>
-    </section>
+      <button
+        onClick={onOpenPicker}
+        className="flex w-full items-center gap-3 rounded-2xl border border-dashed border-slate-300 bg-white/60 p-4 text-left transition hover:border-emerald-600 hover:bg-white"
+      >
+        <IconTile name="wallet" tone="slate" />
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-semibold text-slate-900">
+            {demo.walletFlat ? `Flat ${demo.walletFlat.flatNo} belongs to your wallet` : "Use your own wallet"}
+          </span>
+          <span className="block text-sm text-slate-500">
+            Connect Phantom or another Solana wallet. You approve every action in it; the app pays the fees.
+          </span>
+        </span>
+        <Icon name="chevron" className="h-5 w-5 text-slate-400" />
+      </button>
+    </div>
   );
 }
 
@@ -947,30 +1115,32 @@ function ConnectCard(props: {
 function ResidentCard(props: { flat: FlatView; ownWallet: boolean; busy: string | null; onPay: () => void }) {
   const { flat, ownWallet, busy, onPay } = props;
   return (
-    <section className="flex flex-wrap items-center gap-4 rounded-2xl border border-emerald-200 bg-white p-6 shadow-sm">
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Your flat</p>
-        <h2 className="text-2xl font-bold">Flat {flat.no}</h2>
-        <p className="mt-1 text-sm text-slate-600">
-          Paid so far: <b className="tabular-nums text-slate-900">{formatTry(flat.totalPaid)}</b>
-        </p>
-        <p className="mt-1 text-xs text-slate-500">
-          {ownWallet ? "You approve the payment in your wallet. " : ""}Network fees are paid by the app. Demo: the
-          test lira for the payment is created on the spot; in production it comes from your bank account.
+    <Card className="overflow-hidden">
+      <div className="bg-gradient-to-br from-emerald-700 to-emerald-900 p-5 text-white">
+        <div className="flex items-center justify-between">
+          <p className="text-sm font-medium text-emerald-100">Your flat</p>
+          <span className="grid h-9 w-9 place-items-center rounded-xl bg-white/15">
+            <Icon name="home" className="h-5 w-5" />
+          </span>
+        </div>
+        <p className="mt-2 text-3xl font-semibold tracking-tight">Flat {flat.no}</p>
+        <p className="mt-3 text-sm text-emerald-100">Paid so far</p>
+        <p className="text-xl font-semibold tabular-nums">{formatTry(flat.totalPaid)}</p>
+      </div>
+      <div className="space-y-3 p-5">
+        <Button icon="wallet" size="lg" className="w-full" onClick={onPay} disabled={!!busy}>
+          Pay monthly dues · {formatTry(MONTHLY_DUES)}
+        </Button>
+        <p className="text-xs leading-relaxed text-slate-500">
+          {ownWallet ? "You approve the payment in your wallet. " : ""}Network fees are paid by the app. Demo: the test
+          lira is created on the spot; in production it comes from your bank account.
         </p>
       </div>
-      <button
-        onClick={onPay}
-        disabled={!!busy}
-        className="rounded-xl bg-emerald-700 px-5 py-3 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-      >
-        Pay monthly dues ({formatTry(MONTHLY_DUES)})
-      </button>
-    </section>
+    </Card>
   );
 }
 
-/** Tells the visitor what to do next, based on what is on-chain right now. */
+/** The four steps of a payment, and what to do next, based on what is on-chain right now. */
 function GuideCard(props: {
   state: ChainState;
   role: Role;
@@ -984,91 +1154,100 @@ function GuideCard(props: {
   const flats = demoAccounts.filter((d) => d.name !== "Manager");
 
   const connectButton = (w: ConnectedWallet | undefined, label: string) =>
-    w ? <GuideButton onClick={() => onConnect(w)}>{label}</GuideButton> : null;
+    w ? (
+      <Button size="sm" variant="secondary" onClick={() => onConnect(w)}>
+        {label} →
+      </Button>
+    ) : null;
 
   let step = 1;
-  let title = "Manager: add an invoice";
   let body: React.ReactNode = (
     <>
-      Click <b>Use a sample receipt</b> (or upload your own photo), check the amount and add it. It becomes a payment
-      proposal, and the receipt&apos;s fingerprint is recorded with it.
+      The manager adds an invoice with its receipt (try <b>Use a sample receipt</b>). Its fingerprint is recorded
+      on-chain with the payment proposal.
     </>
   );
-  let action: React.ReactNode = role !== "manager" ? connectButton(manager, "Connect as Manager") : null;
+  let action: React.ReactNode = role !== "manager" ? connectButton(manager, "Continue as Manager") : null;
 
   if (active) {
     const passed = active.yes >= state.threshold;
     if (!passed) {
       const need = state.threshold - active.yes;
       step = 2;
-      title = `Residents: ${need} more approval${need === 1 ? "" : "s"} needed`;
       body = (
         <>
-          Money leaves the vault only when <b>{state.threshold} of {state.totalFlats}</b> flats approve. Connect as a
-          flat, review the receipt and press <b>Approve</b>, then switch to the next flat.
+          <b>
+            {need} more approval{need === 1 ? "" : "s"} needed.
+          </b>{" "}
+          Money leaves the vault only when {state.threshold} of {state.totalFlats} flats approve. Connect as a flat, check
+          the receipt and approve.
         </>
       );
       const next = typeof role === "number" ? flats[role % flats.length] : flats[0];
-      action = connectButton(next, `Connect as ${next?.name ?? "a flat"}`);
+      action = connectButton(next, `Continue as ${next?.name ?? "a flat"}`);
     } else {
       step = 3;
-      title = "Majority reached: the manager pays";
       body = (
         <>
-          On the Manager page, press <b>Pay now</b>. The program checks the votes again and sends the money directly
-          to the supplier, never to the manager.
+          <b>Majority reached.</b> The manager presses <b>Pay now</b>; the program checks the votes again and pays the
+          supplier directly, never the manager.
         </>
       );
-      action = role !== "manager" ? connectButton(manager, "Connect as Manager") : null;
+      action = role !== "manager" ? connectButton(manager, "Continue as Manager") : null;
     }
   } else if (executed) {
     step = 4;
-    title = "Done. Check the transactions, or try to cheat";
     body = (
       <>
-        Every payment is listed under <b>Completed transactions</b> with its date and amount. On the Manager page, the
-        test buttons at the bottom try to cheat: the rules reject them.
+        <b>Paid.</b> Every payment is listed under Completed transactions with its date and amount. On the Manager page,
+        try the cheating tests: the rules reject them.
       </>
     );
-    action = role !== "manager" ? connectButton(manager, "Connect as Manager") : null;
+    action = role !== "manager" ? connectButton(manager, "Continue as Manager") : null;
   }
 
+  const labels = ["Invoice added", "Flats approve", "Manager pays", "Verified"];
   return (
-    <section className="flex flex-wrap items-center gap-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
-      <div className="flex gap-1.5" aria-label={`Step ${step} of 4`}>
-        {[1, 2, 3, 4].map((i) => (
-          <span key={i} className={`h-2 w-6 rounded-full ${i <= step ? "bg-emerald-600" : "bg-emerald-200"}`} />
-        ))}
+    <Card className="p-4 sm:p-5">
+      <ol className="grid grid-cols-4 gap-2">
+        {labels.map((l, i) => {
+          const n = i + 1;
+          const done = n < step || (step === 4 && n === 4);
+          const current = n === step && step !== 4;
+          return (
+            <li key={l} className="min-w-0">
+              <div className={`h-1.5 rounded-full ${done ? "bg-emerald-600" : current ? "bg-emerald-300" : "bg-slate-100"}`} />
+              <p
+                className={`mt-2 flex items-center gap-1.5 truncate text-xs font-semibold ${
+                  done ? "text-emerald-700" : current ? "text-slate-900" : "text-slate-400"
+                }`}
+              >
+                {done ? <Icon name="check" className="h-3.5 w-3.5 shrink-0" /> : <span className="tabular-nums">{n}.</span>}
+                <span className="truncate">{l}</span>
+              </p>
+            </li>
+          );
+        })}
+      </ol>
+      <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl bg-slate-50 px-4 py-3">
+        <Icon name="info" className="h-5 w-5 shrink-0 text-emerald-700" />
+        <p className="min-w-0 flex-1 text-sm text-slate-700">{body}</p>
+        {action}
       </div>
-      <div className="min-w-0 flex-1">
-        <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Step {step} of 4</p>
-        <p className="font-semibold text-emerald-950">{title}</p>
-        <p className="text-sm text-emerald-900">{body}</p>
-      </div>
-      {action}
-    </section>
-  );
-}
-
-function GuideButton({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
-  return (
-    <button
-      onClick={onClick}
-      className="rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800"
-    >
-      {children} →
-    </button>
+    </Card>
   );
 }
 
 /** Completed transactions of the vault, read from the chain: date, what it was, and the amount. */
 function TransactionsCard(props: {
   history: VaultTx[] | null;
+  historyError: boolean;
   state: ChainState;
   demo: Demo;
   supplierName: (pk: PublicKey) => string;
+  title?: string;
 }) {
-  const { history, state, demo, supplierName } = props;
+  const { history, historyError, state, demo, supplierName, title = "Completed transactions" } = props;
   const flatByPda = new Map(state.flats.map((f) => [pda.flat(demo.apartment, f.no).toBase58(), f.no]));
   const proposalByPda = new Map(state.proposals.map((p) => [p.address.toBase58(), p]));
   const rows = (history ?? []).map((t) => {
@@ -1077,87 +1256,114 @@ function TransactionsCard(props: {
     const what =
       t.delta > 0
         ? flatNo !== undefined
-          ? `Dues from flat ${flatNo}`
+          ? `Dues · Flat ${flatNo}`
           : "Money in"
         : proposal && proposal.kind.type === "payment"
-          ? `Payment #${proposal.id} to ${supplierName(proposal.kind.recipient)}`
+          ? supplierName(proposal.kind.recipient)
           : "Payment";
-    return { t, what, detail: t.delta < 0 ? proposal?.description : undefined };
+    const detail = t.delta < 0 ? (proposal ? `Payment #${proposal.id}${proposal.description ? ` · ${proposal.description}` : ""}` : undefined) : undefined;
+    return { t, what, detail };
   });
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-      <h2 className="text-lg font-bold">Completed transactions</h2>
-      <p className="text-sm text-slate-500">Every payment into and out of the shared vault, read directly from the chain.</p>
-      {history === null && <p className="mt-3 text-sm text-slate-500">Loading…</p>}
-      {history && rows.length === 0 && <p className="mt-3 text-sm text-slate-500">No transactions yet.</p>}
-      {rows.length > 0 && (
-        <div className="mt-3 overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
-                <th className="py-2 pr-4 font-semibold">Date</th>
-                <th className="py-2 pr-4 font-semibold">Transaction</th>
-                <th className="py-2 text-right font-semibold">Amount</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {rows.map(({ t, what, detail }) => (
-                <tr key={t.signature}>
-                  <td className="whitespace-nowrap py-2 pr-4 text-slate-600">{t.time ? fmtDate(t.time) : "-"}</td>
-                  <td className="py-2 pr-4">
-                    <span className="font-medium">{what}</span>
-                    {detail && <span className="block text-xs text-slate-500">{detail}</span>}
-                  </td>
-                  <td
-                    className={`whitespace-nowrap py-2 text-right font-semibold tabular-nums ${
-                      t.delta > 0 ? "text-emerald-700" : "text-slate-900"
-                    }`}
-                  >
-                    <a href={explorerTx(t.signature)} target="_blank" rel="noreferrer" title="Check it on the block explorer">
-                      {t.delta > 0 ? "+" : "−"}
-                      {formatTry(Math.abs(t.delta))}
-                    </a>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+    <Card>
+      <CardHeader
+        icon="list"
+        tone="emerald"
+        title={title}
+        subtitle="Read directly from the chain"
+        count={history ? rows.length : undefined}
+      />
+      {history === null && !historyError && (
+        <div className="space-y-3 p-5">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="flex items-center gap-3">
+              <Skeleton className="h-9 w-9 rounded-xl" />
+              <div className="flex-1 space-y-1.5">
+                <Skeleton className="h-3 w-2/3" />
+                <Skeleton className="h-2.5 w-1/3" />
+              </div>
+              <Skeleton className="h-3 w-16" />
+            </div>
+          ))}
         </div>
       )}
-    </section>
+      {history === null && historyError && (
+        <EmptyState icon="clock" title="The test network is busy" body="Transactions will appear here in a moment." />
+      )}
+      {history && rows.length === 0 && <EmptyState icon="list" title="No transactions yet" />}
+      {rows.length > 0 && (
+        <ul className="max-h-[520px] divide-y divide-slate-100 overflow-y-auto">
+          {rows.map(({ t, what, detail }) => {
+            const incoming = t.delta > 0;
+            return (
+              <li key={t.signature}>
+                <a
+                  href={explorerTx(t.signature)}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Check it on the block explorer"
+                  className="flex items-center gap-3 px-5 py-3 transition hover:bg-slate-50"
+                >
+                  <span
+                    className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ring-1 ring-inset ${
+                      incoming ? "bg-emerald-50 text-emerald-700 ring-emerald-100" : "bg-slate-50 text-slate-600 ring-slate-200"
+                    }`}
+                  >
+                    <Icon name={incoming ? "arrowIn" : "arrowOut"} className="h-4 w-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium text-slate-900">{what}</span>
+                    <span className="block truncate text-xs text-slate-500">
+                      {t.time ? fmtDate(t.time) : "-"}
+                      {detail ? ` · ${detail}` : ""}
+                    </span>
+                  </span>
+                  <span
+                    className={`whitespace-nowrap text-sm font-semibold tabular-nums ${incoming ? "text-emerald-700" : "text-slate-900"}`}
+                  >
+                    {incoming ? "+" : "−"}
+                    {formatTry(Math.abs(t.delta))}
+                  </span>
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Card>
   );
 }
 
-function Overview({ state }: { state: ChainState }) {
+/** Key figures of the building. */
+function Kpis({ state }: { state: ChainState }) {
   const paid = state.flats.reduce((s, f) => s + f.totalPaid, 0);
   const spent = state.proposals
     .filter((p) => p.status === "executed" && p.kind.type === "payment")
     .reduce((s, p) => s + (p.kind.type === "payment" ? p.kind.amount : 0), 0);
+  const open = state.proposals.filter((p) => p.status === "active").length;
   return (
-    <section className="grid gap-4 md:grid-cols-3">
-      <div className="rounded-2xl bg-emerald-800 p-6 text-white shadow-sm md:col-span-1">
-        <p className="text-sm text-emerald-100">Shared vault · {state.name}</p>
-        <p className="mt-2 text-3xl font-bold tabular-nums">{formatTry(state.vault)}</p>
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-700 via-emerald-800 to-emerald-950 p-5 text-white shadow-[0_12px_32px_-16px_rgba(4,120,87,0.6)]">
+        <div className="flex items-center justify-between">
+          <p className="text-sm font-medium text-emerald-100">Shared vault</p>
+          <span className="grid h-8 w-8 place-items-center rounded-lg bg-white/15">
+            <Icon name="vault" className="h-4 w-4" />
+          </span>
+        </div>
+        <p className="mt-3 text-2xl font-semibold tracking-tight tabular-nums">{formatTry(state.vault)}</p>
+        <p className="mt-1 flex items-center gap-1 text-xs text-emerald-100">
+          <Icon name="lock" className="h-3.5 w-3.5" /> Owned by the program, not a person
+        </p>
       </div>
-      <Stat label="Dues collected" value={formatTry(paid)} />
-      <Stat label="Approved and spent" value={formatTry(spent)} />
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 text-sm text-slate-600 md:col-span-3">
-        <b className="text-slate-900">The rule:</b> money leaves the vault only with approval from{" "}
-        <b className="text-slate-900">
-          at least {state.threshold} of {state.totalFlats} flats
-        </b>
-        . The vault is owned by a program, so <b className="text-slate-900">nobody, not even the manager</b>,
-        can withdraw on their own.
-      </div>
-    </section>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-      <p className="text-sm text-slate-500">{label}</p>
-      <p className="mt-2 text-2xl font-bold tabular-nums">{value}</p>
+      <StatTile icon="arrowIn" tone="emerald" label="Dues collected" value={formatTry(paid)} hint={`From ${state.totalFlats} flats`} />
+      <StatTile icon="arrowOut" tone="slate" label="Approved and paid" value={formatTry(spent)} hint="Only with a majority vote" />
+      <StatTile
+        icon="vote"
+        tone="violet"
+        label="Approval rule"
+        value={`${state.threshold} of ${state.totalFlats}`}
+        hint={`${open} open vote${open === 1 ? "" : "s"} · nobody can withdraw alone`}
+      />
     </div>
   );
 }
@@ -1330,43 +1536,40 @@ function NewPaymentCard(props: {
   }
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-bold">Add an invoice</h2>
-          <p className="text-sm text-slate-500">
-            Attach the receipt. Its fingerprint (SHA-256) is recorded with the proposal, so it can&apos;t be swapped
-            later.
-          </p>
-        </div>
-        <div className="flex flex-col items-end gap-1">
-          <button
-            onClick={() => loadSample("genuine")}
-            disabled={reading}
-            className="rounded-lg border border-violet-300 bg-violet-50 px-3 py-2 text-sm font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
-          >
-            Use a sample receipt
-          </button>
-          <button
-            onClick={() => loadSample("fake")}
-            disabled={reading}
-            className="text-xs text-slate-500 underline decoration-dotted hover:text-red-700"
-          >
-            or try a tampered one
-          </button>
-        </div>
-      </div>
+    <Card id="add-invoice" className="scroll-mt-24">
+      <CardHeader
+        icon="receipt"
+        tone="violet"
+        title="Add an invoice"
+        subtitle="The receipt's fingerprint (SHA-256) is recorded on-chain with the proposal, so it can't be swapped later."
+        right={
+          <div className="flex flex-col items-end gap-1">
+            <Button size="sm" variant="soft" icon="sparkles" onClick={() => loadSample("genuine")} disabled={reading}>
+              Use a sample receipt
+            </Button>
+            <button
+              onClick={() => loadSample("fake")}
+              disabled={reading}
+              className="text-xs text-slate-500 underline decoration-dotted hover:text-red-700"
+            >
+              or try a tampered one
+            </button>
+          </div>
+        }
+      />
 
-      <div className="mt-4 grid gap-6 md:grid-cols-[200px_1fr]">
+      <div className="grid gap-6 p-5 md:grid-cols-[200px_1fr]">
         <div>
-          <label className="grid aspect-[3/4] cursor-pointer place-items-center overflow-hidden rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 text-center text-sm text-slate-500 hover:border-emerald-600">
+          <label className="grid aspect-[3/4] cursor-pointer place-items-center overflow-hidden rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 text-center text-sm text-slate-500 transition hover:border-emerald-600 hover:bg-emerald-50/40">
             {preview ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={preview} alt="Receipt" className="h-full w-full object-cover" />
             ) : (
-              <span className="p-4">
-                Click to choose a receipt photo
-                <br />
+              <span className="flex flex-col items-center gap-2 p-4">
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-white text-slate-500 ring-1 ring-slate-200">
+                  <Icon name="upload" className="h-5 w-5" />
+                </span>
+                <span className="font-medium text-slate-700">Upload receipt photo</span>
                 <span className="text-xs text-slate-400">JPG, PNG or WebP</span>
               </span>
             )}
@@ -1384,7 +1587,7 @@ function NewPaymentCard(props: {
             <button
               onClick={() => readWithAi()}
               disabled={reading}
-              className="mt-3 w-full rounded-lg bg-violet-700 px-3 py-2 text-sm font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
+              className="mt-3 inline-flex h-9 w-full items-center justify-center gap-2 rounded-xl bg-violet-700 px-3 text-sm font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
             >
               {reading ? "Reading…" : "Read receipt with AI"}
             </button>
@@ -1424,7 +1627,7 @@ function NewPaymentCard(props: {
             <select
               value={recipient}
               onChange={(e) => setRecipient(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20"
             >
               {demo.suppliers.map((s) => (
                 <option key={s.name} value={s.keypair.publicKey.toBase58()}>
@@ -1448,7 +1651,7 @@ function NewPaymentCard(props: {
               onChange={(e) => setAmount(e.target.value)}
               placeholder="e.g. 1200"
               inputMode="decimal"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20"
             />
           </Field>
           {tooMuch && <Warn>The vault doesn&apos;t hold that much ({formatTry(vault)}).</Warn>}
@@ -1458,24 +1661,24 @@ function NewPaymentCard(props: {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="e.g. November elevator maintenance"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20"
             />
           </Field>
 
-          <button
+          <Button
+            icon="vote"
             onClick={submit}
             disabled={!!busy || !hash || !amountKurus || tooMuch || descBytes > 200 || duplicate || contentUsedIn !== undefined || blockedReasons.length > 0}
-            className="rounded-xl bg-emerald-700 px-5 py-2.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
           >
             Add invoice and open the vote
-          </button>
+          </Button>
           {!hash && <p className="text-xs text-slate-400">A receipt is required to open a payment proposal.</p>}
           {blockedReasons.length > 0 && (
             <p className="text-xs font-medium text-red-700">Blocked: {blockedReasons.join(" · ")}</p>
           )}
         </div>
       </div>
-    </section>
+    </Card>
   );
 }
 
@@ -1518,7 +1721,7 @@ function AiSummary({ info }: { info: ReceiptInfo }) {
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="block">
-      <span className="mb-1 block text-sm font-medium text-slate-700">{label}</span>
+      <span className="mb-1.5 block text-sm font-medium text-slate-700">{label}</span>
       {children}
     </label>
   );
@@ -1526,8 +1729,9 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 function Warn({ children }: { children: React.ReactNode }) {
   return (
-    <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-800">
-      ⚠ {children}
+    <p className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-800">
+      <Icon name="alert" className="mt-0.5 h-4 w-4 shrink-0" />
+      <span>{children}</span>
     </p>
   );
 }
@@ -1708,144 +1912,176 @@ function ProposalsList(props: {
 
   return (
     <>
-      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <h2 className="text-lg font-bold">Open for voting</h2>
+      <Card>
+        <CardHeader
+          icon="vote"
+          tone="amber"
+          title="Open for voting"
+          subtitle={`Money moves only after ${state.threshold} of ${state.totalFlats} flats approve`}
+          count={open.length}
+        />
         {open.length === 0 && (
-          <p className="mt-2 text-sm text-slate-500">
-            {mode === "manager"
-              ? "Nothing open. Add an invoice above to start a vote."
-              : "Nothing to vote on right now. New invoices from the manager appear here."}
-          </p>
+          <EmptyState
+            icon="vote"
+            title="Nothing to vote on"
+            body={
+              mode === "manager"
+                ? "Add an invoice below to open a vote."
+                : "New invoices from the manager will appear here for your approval."
+            }
+          />
         )}
-        <div className="mt-4 space-y-4">
+        <div className="divide-y divide-slate-100">
           {open.map((a) => {
             const { p } = a;
             const isMine = mode === "manager" && p.proposer.equals(state.manager);
             return (
-              <article key={p.address.toBase58()} className="rounded-xl border border-slate-200 p-4">
-                <div className="flex flex-wrap items-start gap-4">
+              <article key={p.address.toBase58()} className="p-5">
+                <div className="flex flex-col gap-5 sm:flex-row">
                   <ReceiptThumb ver={a.ver} />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold text-slate-400">#{p.id}</span>
+                      <span className="text-xs font-semibold tabular-nums text-slate-400">#{p.id}</span>
                       <StatusBadge a={a} />
                       {a.unverified && <UnverifiedTag />}
                     </div>
-                    <h3 className="mt-1 font-semibold">{title(p)}</h3>
-                    <p className="text-sm text-slate-600">{p.description}</p>
-                    {a.warnings.map((w, i) => (
-                      <Warn key={i}>{w}</Warn>
-                    ))}
-                    {a.aiWarnings.map((w, i) => (
-                      <p key={i} className="mt-1 text-xs text-amber-800">
-                        ⚠ AI warning: {w}
-                      </p>
-                    ))}
-                    {p.kind.type === "payment" && <ReceiptVerification ver={a.ver} hash={p.receiptHash} active />}
-                    {p.kind.type === "payment" && a.ver?.status === "verified" && (
-                      <EInvoiceBadge checks={a.proposalChecks} />
+                    {p.kind.type === "payment" ? (
+                      <>
+                        <p className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-slate-900">
+                          {formatTry(p.kind.amount)}
+                        </p>
+                        <p className="text-sm font-medium text-slate-700">to {supplierName(p.kind.recipient)}</p>
+                      </>
+                    ) : (
+                      <h3 className="mt-2 font-semibold">{title(p)}</h3>
+                    )}
+                    {p.description && <p className="mt-1 text-sm text-slate-500">{p.description}</p>}
+                    <div className="mt-3 space-y-1">
+                      {p.kind.type === "payment" && <ReceiptVerification ver={a.ver} hash={p.receiptHash} active />}
+                      {p.kind.type === "payment" && a.ver?.status === "verified" && <EInvoiceBadge checks={a.proposalChecks} />}
+                      {a.aiWarnings.map((w, i) => (
+                        <p key={i} className="text-xs font-medium text-amber-800">
+                          ⚠ AI warning: {w}
+                        </p>
+                      ))}
+                    </div>
+                    {a.warnings.length > 0 && (
+                      <div className="mt-3 space-y-2">
+                        {a.warnings.map((w, i) => (
+                          <Warn key={i}>{w}</Warn>
+                        ))}
+                      </div>
                     )}
                   </div>
 
-                  <div className="w-full sm:w-60">
-                    <VoteBar yes={p.yes} no={p.no} total={state.totalFlats} threshold={state.threshold} />
+                  <div className="w-full shrink-0 rounded-xl bg-slate-50 p-4 sm:w-64">
+                    <div className="flex items-baseline justify-between">
+                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Approvals</p>
+                      <p className="text-sm font-semibold tabular-nums text-slate-900">
+                        {p.yes} <span className="font-normal text-slate-400">/ {state.threshold}</span>
+                      </p>
+                    </div>
+                    <div className="mt-2">
+                      <VoteBar yes={p.yes} no={p.no} total={state.totalFlats} threshold={state.threshold} />
+                    </div>
                     <VoteTotals a={a} threshold={state.threshold} />
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <div className="mt-4 flex flex-wrap items-center gap-2">
                       {a.passed ? (
-                        <span className="text-sm font-semibold text-emerald-800">Voting complete: Approved</span>
+                        mode === "manager" ? (
+                          <Button variant="violet" icon="arrowOut" className="w-full" onClick={() => onExecute(p)} disabled={!!busy}>
+                            {p.kind.type === "payment" ? "Pay now" : "Execute"}
+                          </Button>
+                        ) : (
+                          <p className="flex items-center gap-1.5 text-sm font-medium text-emerald-800">
+                            <Icon name="check" className="h-4 w-4" /> Approved. The manager can pay it.
+                          </p>
+                        )
+                      ) : mode === "resident" ? (
+                        p.myVote === null ? (
+                          <>
+                            <Button
+                              size="sm"
+                              icon="check"
+                              className="flex-1"
+                              onClick={() => onVote(p, true)}
+                              disabled={!!busy || a.blockApprove}
+                              title={a.blockApprove ? "Blocked by a receipt check" : undefined}
+                            >
+                              Approve
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon="x"
+                              className="flex-1"
+                              onClick={() => onVote(p, false)}
+                              disabled={!!busy}
+                            >
+                              Reject
+                            </Button>
+                          </>
+                        ) : (
+                          <p className="flex items-center gap-1.5 text-sm font-medium text-slate-700">
+                            <Icon name="check" className="h-4 w-4 text-emerald-700" /> You voted {p.myVote ? "Yes" : "No"}
+                          </p>
+                        )
                       ) : (
-                        <>
-                          {mode === "resident" && p.myVote === null && (
-                            <>
-                              <button
-                                onClick={() => onVote(p, true)}
-                                disabled={!!busy || a.blockApprove}
-                                title={a.blockApprove ? "Blocked by a receipt check" : undefined}
-                                className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
-                              >
-                                Approve
-                              </button>
-                              <button
-                                onClick={() => onVote(p, false)}
-                                disabled={!!busy}
-                                className="rounded-lg bg-slate-200 px-3 py-1.5 text-sm font-semibold text-slate-800 hover:bg-slate-300 disabled:opacity-40"
-                              >
-                                Reject
-                              </button>
-                            </>
-                          )}
-                          {mode === "resident" && p.myVote !== null && (
-                            <span className="text-sm text-slate-600">You have voted.</span>
-                          )}
-                          {mode === "manager" && (
-                            <span className="text-xs text-slate-500">Waiting for the flats&apos; votes. Managers don&apos;t vote.</span>
-                          )}
-                        </>
-                      )}
-                      {mode === "resident" && a.passed && (
-                        <span className="w-full text-xs text-slate-500">The manager can now pay it.</span>
-                      )}
-                      {mode === "manager" && a.passed && (
-                        <button
-                          onClick={() => onExecute(p)}
-                          disabled={!!busy}
-                          className="rounded-lg bg-violet-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-violet-800 disabled:opacity-40"
-                        >
-                          {p.kind.type === "payment" ? "Pay now" : "Execute"}
-                        </button>
-                      )}
-                      {isMine && (
-                        <button
-                          onClick={() => onCancel(p)}
-                          disabled={!!busy}
-                          className="text-xs text-slate-400 hover:text-red-600"
-                        >
-                          Withdraw
-                        </button>
+                        <p className="flex items-center gap-1.5 text-xs text-slate-500">
+                          <Icon name="clock" className="h-4 w-4" /> Waiting for the flats. Managers don&apos;t vote.
+                        </p>
                       )}
                     </div>
+                    {isMine && (
+                      <button
+                        onClick={() => onCancel(p)}
+                        disabled={!!busy}
+                        className="mt-3 text-xs font-medium text-slate-400 hover:text-red-600 disabled:opacity-40"
+                      >
+                        Withdraw this proposal
+                      </button>
+                    )}
                   </div>
                 </div>
               </article>
             );
           })}
         </div>
-      </section>
+      </Card>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <h2 className="text-lg font-bold">Closed proposals</h2>
-        {done.length === 0 && <p className="mt-2 text-sm text-slate-500">No closed proposals yet.</p>}
-        <ul className="mt-3 divide-y divide-slate-100">
+      <Card>
+        <CardHeader icon="clock" title="Closed proposals" subtitle="Paid, rejected or withdrawn" count={done.length} />
+        {done.length === 0 && <EmptyState icon="clock" title="No closed proposals yet" />}
+        <ul className="divide-y divide-slate-100">
           {done.map((a) => {
             const { p } = a;
             const isOpen = openDetail === p.id;
             return (
-              <li key={p.address.toBase58()} className="py-3">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="text-xs font-semibold text-slate-400">#{p.id}</span>
+              <li key={p.address.toBase58()}>
+                <button
+                  onClick={() => setOpenDetail(isOpen ? null : p.id)}
+                  aria-expanded={isOpen}
+                  aria-label={`Details of proposal #${p.id}`}
+                  className="flex w-full flex-wrap items-center gap-3 px-5 py-3.5 text-left transition hover:bg-slate-50"
+                >
+                  <span className="text-xs font-semibold tabular-nums text-slate-400">#{p.id}</span>
                   <StatusBadge a={a} />
                   {a.unverified && <UnverifiedTag />}
-                  <span className="min-w-0 flex-1 truncate font-medium">{title(p)}</span>
-                  <span className="text-xs text-slate-500">
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-slate-900">{title(p)}</span>
+                  <span className="text-xs tabular-nums text-slate-500">
                     {p.yes} Yes · {p.no} No · {a.notVoted} not voted
                   </span>
-                  <button
-                    onClick={() => setOpenDetail(isOpen ? null : p.id)}
-                    aria-expanded={isOpen}
-                    aria-label={`Details of proposal #${p.id}`}
-                    className={`grid h-7 w-7 place-items-center rounded-full border text-sm font-semibold italic ${
-                      isOpen ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 text-slate-600 hover:border-emerald-700"
-                    }`}
-                  >
-                    i
-                  </button>
-                </div>
-                {isOpen && <ProposalDetail a={a} totalFlats={state.totalFlats} />}
+                  <Icon name="chevron" className={`h-4 w-4 text-slate-400 transition ${isOpen ? "rotate-90" : ""}`} />
+                </button>
+                {isOpen && (
+                  <div className="px-5 pb-4">
+                    <ProposalDetail a={a} totalFlats={state.totalFlats} />
+                  </div>
+                )}
               </li>
             );
           })}
         </ul>
-      </section>
+      </Card>
     </>
   );
 }
@@ -1909,8 +2145,16 @@ function ProposalDetail({ a, totalFlats }: { a: Analysis; totalFlats: number }) 
 
 function ReceiptThumb({ ver }: { ver?: VerifiedReceipt }) {
   if (ver?.status !== "verified" || !ver.url) return null;
-  // eslint-disable-next-line @next/next/no-img-element
-  return <img src={ver.url} alt="Receipt" className="h-28 w-20 rounded-lg border border-slate-200 object-cover" />;
+  return (
+    <a href={ver.url} target="_blank" rel="noreferrer" className="block shrink-0" title="Open the verified receipt">
+      {/* eslint-disable-next-line @next/next/no-img-element -- data URL of the verified receipt */}
+      <img
+        src={ver.url}
+        alt="Receipt"
+        className="h-36 w-28 rounded-xl border border-slate-200 bg-white object-cover shadow-sm transition hover:shadow-md"
+      />
+    </a>
+  );
 }
 
 /** Vote counts only; who voted how is never shown. */
@@ -1991,11 +2235,8 @@ function EInvoicePanel({
 /** Red label for receipts without an e-invoice QR code. */
 function UnverifiedTag() {
   return (
-    <span
-      className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-semibold text-white"
-      title="No e-invoice QR code: seller, amount and invoice can't be checked automatically"
-    >
-      Unverified receipt
+    <span title="No e-invoice QR code: seller, amount and invoice can't be checked automatically">
+      <Badge tone="solidRed">Unverified receipt</Badge>
     </span>
   );
 }
@@ -2059,12 +2300,12 @@ function ReceiptVerification({ ver, hash, active }: { ver?: VerifiedReceipt; has
 
 function StatusBadge({ a }: { a: Analysis }) {
   const map = {
-    executed: ["Paid / executed", "bg-emerald-100 text-emerald-800"],
-    cancelled: ["Withdrawn", "bg-slate-200 text-slate-600"],
-    passed: ["Approved, ready to pay", "bg-violet-100 text-violet-800"],
-    rejected: ["Rejected", "bg-red-100 text-red-800"],
-    expired: ["Voting ended", "bg-slate-200 text-slate-600"],
-    active: ["Voting", "bg-amber-100 text-amber-800"],
+    executed: ["Paid", "emerald"],
+    cancelled: ["Withdrawn", "slate"],
+    passed: ["Approved · ready to pay", "violet"],
+    rejected: ["Rejected", "red"],
+    expired: ["Voting ended", "slate"],
+    active: ["Voting", "amber"],
   } as const;
   const key =
     a.p.status === "executed"
@@ -2078,21 +2319,29 @@ function StatusBadge({ a }: { a: Analysis }) {
             : a.expired
               ? "expired"
               : "active";
-  const [label, cls] = map[key];
-  return <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${cls}`}>{label}</span>;
+  const [label, tone] = map[key];
+  return (
+    <Badge tone={tone} dot>
+      {label}
+    </Badge>
+  );
 }
 
+/** One segment per flat: approvals fill from the left, rejections from the right; the line marks the threshold. */
 function VoteBar({ yes, no, total, threshold }: { yes: number; no: number; total: number; threshold: number }) {
   return (
-    <div className="relative h-3 w-full overflow-hidden rounded-full bg-slate-100">
-      <div className="absolute inset-y-0 left-0 bg-emerald-600" style={{ width: `${(yes / total) * 100}%` }} />
-      <div
-        className="absolute inset-y-0 bg-red-400"
-        style={{ left: `${(yes / total) * 100}%`, width: `${(no / total) * 100}%` }}
-      />
-      <div
-        className="absolute inset-y-0 w-0.5 bg-slate-900"
-        style={{ left: `${(threshold / total) * 100}%` }}
+    <div className="relative">
+      <div className="flex gap-1" role="img" aria-label={`${yes} approvals, ${no} rejections, ${threshold} of ${total} needed`}>
+        {Array.from({ length: total }, (_, i) => (
+          <span
+            key={i}
+            className={`h-2.5 flex-1 rounded-full ${i < yes ? "bg-emerald-600" : i >= total - no ? "bg-red-400" : "bg-slate-200"}`}
+          />
+        ))}
+      </div>
+      <span
+        className="absolute -top-1 h-[18px] w-0.5 rounded bg-slate-900"
+        style={{ left: `calc(${(threshold / total) * 100}% - 3px)` }}
         title="Approval threshold"
       />
     </div>
@@ -2113,29 +2362,23 @@ function AttackCard({
   onFakeFlat: () => void;
 }) {
   return (
-    <section className="rounded-2xl border border-red-200 bg-red-50 p-6">
-      <h2 className="text-lg font-bold text-red-900">Dishonest manager test</h2>
-      <p className="text-sm text-red-800">
-        Try to cheat the system with the manager&apos;s own access. The rules must reject both; the result appears at
-        the bottom of the screen.
-      </p>
-      <div className="mt-4 flex flex-wrap gap-3">
-        <button
-          onClick={onWithdraw}
-          disabled={!!busy}
-          className="rounded-xl bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800 disabled:opacity-40"
-        >
+    <Card>
+      <CardHeader
+        icon="shield"
+        tone="red"
+        title="Dishonest manager test"
+        subtitle="Try to cheat with the manager's own access. The program must reject both."
+      />
+      <div className="space-y-2 p-5">
+        <Button variant="danger" icon="vault" className="w-full" onClick={onWithdraw} disabled={!!busy}>
           Withdraw the vault directly
-        </button>
-        <button
-          onClick={onFakeFlat}
-          disabled={!!busy}
-          className="rounded-xl border border-red-300 bg-white px-4 py-2 text-sm font-semibold text-red-800 hover:bg-red-100 disabled:opacity-40"
-        >
+        </Button>
+        <Button variant="dangerSoft" icon="home" className="w-full" onClick={onFakeFlat} disabled={!!busy}>
           Add a fake flat {fakeFlatNo}
-        </button>
+        </Button>
+        <p className="pt-1 text-xs text-slate-500">The result appears at the bottom of the screen.</p>
       </div>
-    </section>
+    </Card>
   );
 }
 
@@ -2144,21 +2387,24 @@ function AttackCard({
 /** Latest result of an action, shown briefly at the bottom of the screen. */
 function Notice({ notice, busy, onClose }: { notice: LogEntry | null; busy: string | null; onClose: () => void }) {
   if (!notice && !busy) return null;
-  const cls = busy
-    ? "border-violet-200 bg-white text-violet-900"
-    : notice?.kind === "err"
-      ? "border-red-200 bg-red-50 text-red-900"
-      : notice?.kind === "ok"
-        ? "border-emerald-200 bg-emerald-50 text-emerald-900"
-        : "border-slate-200 bg-white text-slate-800";
+  const kind = busy ? "busy" : (notice?.kind ?? "info");
+  const style = {
+    busy: ["clock", "text-violet-600"],
+    err: ["alert", "text-red-600"],
+    ok: ["check", "text-emerald-600"],
+    info: ["info", "text-slate-500"],
+  } as const;
+  const [icon, color] = style[kind];
   return (
-    <div className="fixed inset-x-0 bottom-4 z-20 flex justify-center px-4" role="status" aria-live="polite">
-      <div className={`flex max-w-2xl items-start gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg ${cls}`}>
-        {busy && <span className="mt-1 h-2 w-2 shrink-0 animate-pulse rounded-full bg-violet-600" />}
+    <div className="fixed inset-x-0 bottom-5 z-40 flex justify-center px-4" role="status" aria-live="polite">
+      <div className="flex w-full max-w-xl items-start gap-3 rounded-2xl border border-slate-200 bg-white/95 px-4 py-3 text-sm text-slate-800 shadow-[0_16px_40px_-12px_rgba(15,23,42,0.25)] backdrop-blur">
+        <span className={`mt-0.5 shrink-0 ${color} ${busy ? "animate-pulse" : ""}`}>
+          <Icon name={icon} className="h-5 w-5" />
+        </span>
         <span className="min-w-0 flex-1">{busy && !notice ? `${busy}…` : notice?.msg}</span>
         {!busy && (
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700" aria-label="Dismiss">
-            ×
+          <button onClick={onClose} className="shrink-0 text-slate-400 hover:text-slate-700" aria-label="Dismiss">
+            <Icon name="x" className="h-4 w-4" />
           </button>
         )}
       </div>
