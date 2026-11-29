@@ -228,6 +228,18 @@ Results of the attack scenarios we test. **PASS** means an automated test tried 
 
 Not covered by automated tests yet (so not claimed safe): the web app's duplicate-receipt and e-invoice checks (the tampered sample receipt was checked by hand on the live site), the role-based pages (they are UI; the program enforces the same rules on-chain), behaviour when the sponsor runs out of SOL, `/api/fund` abuse beyond its per-IP rate limit, `/api/receipts` storage, interrupted setups and RPC outages.
 
+### Proof: vote signed by the flat's own wallet, fee paid by sponsor
+
+A real vote on devnet, cast on the live site with Phantom by the owner of flat 6:
+
+| | |
+|---|---|
+| Transaction | [`26tAUqN4…g2YuiwM`](https://explorer.solana.com/tx/26tAUqN4TgE5sXPnuZWtgx42MbpdKtgqRW79D3AuBHFaU91fYtgXHoLuD4op5KCnkf4MwN8XcfhZzRt7eg2YuiwM?cluster=devnet) (29 Nov 2026, slot 527400639, success) |
+| Instruction | `cast_vote` (approve) on proposal #3; program log: `Daire 6 oy verdi: EVET (evet 2, hayir 0, esik 4)` ("flat 6 voted YES, 2 yes, 0 no, threshold 4") |
+| **Signer (the flat's own wallet)** | `9pcHMVR83cErZxu8j8A9pSGrnMzj8qyDcreBU8kT9WNF`: the Phantom wallet registered as the owner of flat 6 ([flat account `Gy4U4EMq…1nbQ`](https://explorer.solana.com/address/Gy4U4EMq9GBcQ35t4TUX3WGjzRD5eVUuZX2XNdUT1nbQ?cluster=devnet)). The app holds no key for it; the program accepts the vote only because this wallet signed |
+| **Fee payer (sponsor)** | `AzFSdgX79Z4dWipuE1mu67coCQqqVcTvUf5otzZDMy1n`: account #0 of the transaction, signed by `/api/sponsor` |
+| Voter's balance | 98,843,040 → 98,843,040 lamports: **unchanged**. The sponsor paid the 85,000-lamport fee and refunded the vote record's rent in the same transaction |
+
 **Privacy, stated precisely.** The app shows vote totals only and does not list what each neighbour paid. That is privacy in the interface: on-chain, `VoteRecord` and `Flat` accounts are public, as everything on Solana is.
 
 ---
