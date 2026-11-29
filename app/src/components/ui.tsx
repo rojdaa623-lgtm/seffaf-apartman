@@ -194,15 +194,22 @@ export function Button(props: {
 // Stats
 // ---------------------------------------------------------------------------
 
-export function StatTile(props: { icon: IconName; label: string; value: ReactNode; hint?: ReactNode; tone?: Tone }) {
-  const { icon, label, value, hint, tone = "slate" } = props;
+export function StatTile(props: {
+  icon: IconName;
+  label: string;
+  value: ReactNode;
+  hint?: ReactNode;
+  tone?: Tone;
+  className?: string;
+}) {
+  const { icon, label, value, hint, tone = "slate", className = "" } = props;
   return (
-    <Card className="p-5">
-      <div className="flex items-center justify-between">
+    <Card className={`p-4 sm:p-5 ${className}`}>
+      <div className="flex items-center justify-between gap-2">
         <p className="text-sm font-medium text-slate-500">{label}</p>
         <IconTile name={icon} tone={tone} size="sm" />
       </div>
-      <p className="mt-3 text-2xl font-semibold tracking-tight tabular-nums text-slate-900">{value}</p>
+      <p className="mt-3 text-lg font-semibold tracking-tight tabular-nums text-slate-900 sm:text-2xl">{value}</p>
       {hint && <p className="mt-1 text-xs text-slate-500">{hint}</p>}
     </Card>
   );

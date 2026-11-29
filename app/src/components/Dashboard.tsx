@@ -1547,8 +1547,8 @@ function Kpis({ state }: { state: ChainState }) {
     .reduce((s, p) => s + (p.kind.type === "payment" ? p.kind.amount : 0), 0);
   const open = state.proposals.filter((p) => p.status === "active").length;
   return (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-700 via-emerald-800 to-emerald-950 p-5 text-white shadow-[0_12px_32px_-16px_rgba(4,120,87,0.6)]">
+    <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+      <div className="relative col-span-2 overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-700 via-emerald-800 to-emerald-950 p-5 text-white sm:col-span-1 shadow-[0_12px_32px_-16px_rgba(4,120,87,0.6)]">
         <div className="flex items-center justify-between">
           <p className="text-sm font-medium text-emerald-100">Shared vault</p>
           <span className="grid h-8 w-8 place-items-center rounded-lg bg-white/15">
@@ -1563,6 +1563,7 @@ function Kpis({ state }: { state: ChainState }) {
       <StatTile icon="arrowIn" tone="emerald" label="Dues collected" value={formatTry(paid)} hint={`From ${state.totalFlats} flats`} />
       <StatTile icon="arrowOut" tone="slate" label="Approved and paid" value={formatTry(spent)} hint="Only with a majority vote" />
       <StatTile
+        className="col-span-2 sm:col-span-1"
         icon="vote"
         tone="violet"
         label="Approval rule"
@@ -2268,16 +2269,23 @@ function ProposalsList(props: {
                   onClick={() => setOpenDetail(isOpen ? null : p.id)}
                   aria-expanded={isOpen}
                   aria-label={`Details of proposal #${p.id}`}
-                  className="flex w-full flex-wrap items-center gap-3 px-5 py-3.5 text-left transition hover:bg-slate-50"
+                  className="flex w-full items-center gap-3 px-5 py-3.5 text-left transition hover:bg-slate-50"
                 >
-                  <span className="text-xs font-semibold tabular-nums text-slate-500">#{p.id}</span>
-                  <StatusBadge a={a} />
-                  {a.unverified && <UnverifiedTag />}
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-slate-900">{title(p)}</span>
-                  <span className="text-xs tabular-nums text-slate-500">
-                    {p.yes} Yes · {p.no} No · {a.notVoted} not voted
+                  {/* Phones: badges, then the title on its own line, then the vote totals. */}
+                  <span className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-3">
+                    <span className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold tabular-nums text-slate-500">#{p.id}</span>
+                      <StatusBadge a={a} />
+                      {a.unverified && <UnverifiedTag />}
+                    </span>
+                    <span className="mt-1 block truncate text-sm font-medium text-slate-900 sm:mt-0 sm:min-w-0 sm:flex-1">
+                      {title(p)}
+                    </span>
+                    <span className="mt-0.5 block text-xs tabular-nums text-slate-500 sm:mt-0 sm:shrink-0">
+                      {p.yes} Yes · {p.no} No · {a.notVoted} not voted
+                    </span>
                   </span>
-                  <Icon name="chevron" className={`h-4 w-4 text-slate-500 transition ${isOpen ? "rotate-90" : ""}`} />
+                  <Icon name="chevron" className={`h-4 w-4 shrink-0 text-slate-500 transition ${isOpen ? "rotate-90" : ""}`} />
                 </button>
                 {isOpen && (
                   <div className="px-5 pb-4">
