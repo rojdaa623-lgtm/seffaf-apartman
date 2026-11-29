@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import ClientRoot from "@/components/ClientRoot";
 
 export const metadata: Metadata = {
-  title: "Live demo",
+  // A layout's own title resets the template for its children, so it is set here again.
+  title: { default: "Live demo · Şeffaf Apartman", template: "%s · Şeffaf Apartman" },
   description: "Connect as the manager or a resident of a demo building on Solana devnet.",
 };
 
