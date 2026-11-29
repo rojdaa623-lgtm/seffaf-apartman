@@ -43,7 +43,7 @@ export default function OpenGraphImage() {
         <div style={{ display: "flex", gap: 16, fontSize: 24, color: "#ecfdf5" }}>
           <span style={{ padding: "8px 18px", borderRadius: 999, background: "rgba(255,255,255,0.16)" }}>Solana devnet</span>
           <span style={{ padding: "8px 18px", borderRadius: 999, background: "rgba(255,255,255,0.16)" }}>Program-owned vault</span>
-          <span style={{ padding: "8px 18px", borderRadius: 999, background: "rgba(255,255,255,0.16)" }}>AI receipt checks</span>
+          <span style={{ padding: "8px 18px", borderRadius: 999, background: "rgba(255,255,255,0.16)" }}>e-Invoice QR checks</span>
         </div>
       </div>
     ),

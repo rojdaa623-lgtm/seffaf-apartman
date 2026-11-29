@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 const description =
-  "Apartment dues in a shared Solana vault that no single person can open. Money moves only when a majority of flats approves a receipt-backed proposal; AI reads the receipts.";
+  "Apartment dues in a shared Solana vault that no single person can open. Money moves only when a majority of flats approves a receipt-backed proposal; the invoice's e-Arşiv QR code is checked before every vote.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://seffaf-apartman.vercel.app"),

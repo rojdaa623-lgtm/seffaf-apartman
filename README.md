@@ -1,9 +1,11 @@
 # Şeffaf Apartman — Transparent Apartment Dues on Solana
 
-> **"Where did our dues go?"** — the most common argument in every Turkish apartment building.
-> Şeffaf Apartman answers it with code: dues go into an on-chain vault that **no single person can open**. Money leaves only when a **majority of flats** approves a receipt-backed proposal. AI reads the receipts.
+**Şeffaf Apartman lets the residents of an apartment building approve every payment from their shared dues, so the manager can't spend alone.**
 
-**Dev3pack Global Hackathon · Superteam Türkiye · 27–29 Nov 2026**
+> **"Where did our dues go?"** — the most common argument in Turkish apartment buildings.
+> Dues go into an on-chain vault that **no single person can open**. Money leaves only when a **majority of flats** approves a receipt-backed proposal.
+
+**Dev3pack Global Hackathon · Superteam Türkiye · 27–29 Nov 2026 · Team: Rojda (solo)**
 
 [![CI](https://github.com/rojdaa623-lgtm/seffaf-apartman/actions/workflows/ci.yml/badge.svg)](https://github.com/rojdaa623-lgtm/seffaf-apartman/actions/workflows/ci.yml) · License: MIT
 
@@ -12,7 +14,7 @@
 | Live demo | https://seffaf-apartman.vercel.app |
 | Program (devnet) | [`GdXMRqP1fFbgaLWX7a9pmXtZJvumWGK6vngRn2B5U9UV`](https://explorer.solana.com/address/GdXMRqP1fFbgaLWX7a9pmXtZJvumWGK6vngRn2B5U9UV?cluster=devnet) |
 | Vault address | One per building: the token account at PDA `["vault", apartment]`. Each demo setup creates a new building, so the demo shows its vault address (with an Explorer link) in the *Shared vault* panel |
-| Pitch deck | `TODO: link` |
+| Pitch deck | [docs/Seffaf-Apartman-Pitch-EN.pdf](docs/Seffaf-Apartman-Pitch-EN.pdf) |
 | Demo video | `TODO: link` |
 
 ---
@@ -28,7 +30,7 @@ Turkey has millions of apartment buildings run by a volunteer or paid manager (*
 | Dues go to the manager's account | Dues go to a vault owned by a **program-derived address (PDA)** — nobody holds its key |
 | Manager spends, then reports | Manager **proposes** a payment with a receipt; flats vote |
 | Records can be edited | Every payment, vote and receipt hash is on-chain and verifiable on Solana Explorer |
-| Receipts are paper in a drawer | AI extracts vendor, date, amount, VAT, category and **flags suspicious receipts** |
+| Receipts are paper in a drawer | The invoice's **e-Arşiv QR code is checked** (tax id, totals, date, reuse) and its SHA-256 is locked on-chain. Optional AI reading (switched off on the public demo) can extract vendor, amount and VAT |
 
 > Other apps record what the manager does. Here, the manager **cannot** do anything without majority approval. The rules are enforced by code, not trust.
 
@@ -59,7 +61,7 @@ flowchart LR
   subgraph Web["Next.js app (Vercel)"]
     UI["/demo · /demo/manager · /demo/resident"]
     SP["/api/sponsor: pays every fee (allow-listed)"]
-    AI["/api/receipt: Claude reads the receipt"]
+    AI["/api/receipt: optional AI reading (off on the public demo)"]
     DB[("Neon: receipt files by hash")]
   end
   UI -. "user signs in wallet" .-> SP
@@ -79,7 +81,8 @@ The same flow in plain text:
                                              ▲
  Flat owners ──cast_vote (1 flat = 1 vote)───┘
 
- Receipt photo ──▶ /api/receipt (Claude vision) ──▶ structured JSON + warnings
+ Receipt photo ──▶ e-Arşiv QR checks in the browser
+              └──▶ /api/receipt (optional AI reading) ──▶ structured JSON + warnings
               └──▶ SHA-256 hash ──▶ stored on-chain in the Proposal
                               └──▶ receipt file (accepted only if its SHA-256 matches) + server-written AI reading in Neon
 ```
@@ -104,12 +107,12 @@ app/                               Next.js 16 web app
   src/lib/sampleReceipt.ts         generates genuine and tampered sample e-Arşiv receipts (real QR codes)
   src/lib/einvoice.ts              e-invoice QR decoding and checks (VKN/TCKN checksum, totals, ETTN reuse)
   src/lib/solana.ts, demo.ts       client, PDAs, one-click demo setup
-  src/app/api/receipt/             AI receipt reading (Claude vision, structured output)
+  src/app/api/receipt/             optional AI receipt reading (Claude vision, structured output); off without ANTHROPIC_API_KEY
   src/app/api/receipts/            off-chain receipt store (Neon Postgres)
   src/app/api/fund/                devnet sponsor wallet: funds the demo manager's rent at setup
   src/app/api/sponsor/             gasless transactions: the sponsor co-signs as fee payer (strict allow-list)
   src/lib/wallets.ts, sponsor.ts   wallet detection (Wallet Standard), demo accounts, fee-sponsored sending
-  src/lib/history.ts               completed vault transactions (date, amount) read from the chain
+scripts/sponsor_attack_tests.py    7 malicious transactions against the live /api/sponsor
 scripts/dev.sh                     local validator (program preloaded) + dev server
 .devcontainer/, docker-compose.yml reproducible toolchain (Rust, Solana, Anchor, Node)
 ```
@@ -162,7 +165,7 @@ scripts/dev.sh                     local validator (program preloaded) + dev ser
 | Spending without a receipt | `Payment` requires non-zero `receipt_hash` | `payment_proposal_without_receipt_is_rejected` |
 | Receipt swapped after approval | SHA-256 of the receipt file is stored on-chain; the server only accepts a file with that hash; every voter's browser downloads and re-hashes it, and approval is blocked on a mismatch | — |
 | Same receipt submitted twice | The app blocks a reused image hash, a reused e-invoice ETTN, and (with AI) the same printed receipt number + date + total, which catches re-photographed receipts; without AI it warns when an open proposal already asks the same amount for the same recipient. Approval is disabled on confirmed duplicates. **Known gap:** the program itself does not yet enforce uniqueness, and receipts without an e-invoice QR can only be compared by image hash. Planned: a receipt PDA seeded by the ETTN/hash | — |
-| Fake or altered receipt | e-Arşiv QR checks: tax-id checksum, totals, date, invoice number, requested amount vs. invoice; AI warnings. Not yet confirmed with GİB | — |
+| Fake or altered receipt | e-Arşiv QR checks: tax-id checksum, totals, date, invoice number, requested amount vs. invoice; AI warnings when AI reading is on. Not yet confirmed with GİB | — |
 | Overspending / two proposals draining the vault | Balance check at create **and** execute | `payment_fails_if_vault_is_short_at_execution` |
 | Old wallet keeps voting after a lost phone | `ChangeWallet` via vote; old key rejected afterwards | `wallet_change_requires_vote` |
 
@@ -244,7 +247,9 @@ A real vote on devnet, cast on the live site with Phantom by the owner of flat 6
 
 ---
 
-## AI receipt reading
+## AI receipt reading (optional)
+
+**Switched off on the public demo.** The live site has no AI API key configured, so it says *"AI receipt reading is switched off on this public demo"* and the manager fills in the fields by hand (the sample receipt pre-fills them from what is printed). Everything else (e-Arşiv QR checks, on-chain hash, voting) works without AI. With `ANTHROPIC_API_KEY` set, for example when running locally:
 
 `POST /api/receipt` sends the photo to Claude vision with a **Zod-typed structured output** schema: vendor, date, total, VAT, line items, category, a one-line description for residents, whether an **e-Arşiv QR code** is present, and a list of **suspicion warnings**:
 
@@ -309,7 +314,7 @@ Environment variables (see `.env.example`):
 
 1. One click creates a 6-flat building (each flat on its resident's own wallet or a demo key), registers the flats, **locks setup**, and every flat pays 1,000 tTRY → vault holds 6,000.
 2. **Attack:** the manager tries to add a 7th flat and to withdraw from the vault directly — both rejected by the program.
-3. Click **Use a sample receipt** (or upload a photo) → AI reads the Turkish receipt (*"Asansör Bakım Ltd. Şti., ₺1,440 incl. VAT"*), fills the form in English and flags anything odd.
+3. Click **Use a sample receipt** (or upload a photo) → the app decodes the e-Arşiv QR code of the Turkish invoice (*"Asansör Bakım Ltd. Şti., ₺1,440 incl. VAT"*), runs the checks and pre-fills the form. (With AI reading switched on, AI also reads the receipt and flags anything odd; it is off on the public demo.)
 4. 3/6 approvals: nothing moves. 4/6: the manager can pay, and the program sends the money to the vendor.
 5. The vault balance drops and the paid proposal moves to **Closed proposals**; the (i) button shows outcome, vote totals, dates, payee and the verified receipt. Every movement of the vault is public on Solana Explorer through the vault address in the *Shared vault* panel.
 
@@ -377,6 +382,31 @@ The on-chain `receipt_hash` field already fits this: today it holds the SHA-256 
 
 **In the real product, no crypto is used for payments.** Paying with crypto assets is prohibited in Turkey (Central Bank of the Republic of Turkey, *Regulation on the Disuse of Crypto Assets in Payments*, 2021). So the money stays in the building's bank account in Turkish lira, and Solana is only the tamper-proof record of votes and approved payments. Once a payment is approved on-chain, it is made through open banking, and the bank's confirmation is checked against the approved proposal (recipient and amount). The program's rules (majority approval, fixed recipient, receipt hash) stay exactly the same; only the vault becomes a record of approvals instead of a token account.
 
+## Working today (live on devnet)
+
+- Solana program `GdXM…U9UV` deployed on devnet: building, flats, dues, proposals, votes, payouts from a PDA-owned vault, majority rule `⌊n/2⌋+1`.
+- Live web app on Vercel: manager and resident pages, one-click demo building with 6 flats, Phantom (or any Wallet Standard wallet) for a flat's own wallet.
+- Gasless transactions: the sponsor wallet pays every fee through the allow-listed `/api/sponsor`.
+- e-Arşiv QR checks on invoices, receipt SHA-256 on-chain, re-hash in every voter's browser, "Unverified receipt" label.
+- Dishonest-manager test buttons (direct withdrawal, fake 7th flat), both rejected by the program on devnet.
+- 32 program tests and 7 live sponsor attacks, run in GitHub Actions.
+
+### Mocked, hardcoded or switched off
+
+Stated plainly so nothing is mistaken for a production feature:
+
+- **tTRY is a worthless test token** on devnet, created per demo building (the demo manager is its mint authority). No real lira moves.
+- **Demo keys:** flats without their own wallet, and the demo manager, use keypairs generated and kept in the browser.
+- **AI receipt reading is switched off** on the public demo (no API key configured).
+- **Sample receipts** are generated by the app (`sampleReceipt.ts`) with real e-Arşiv-format QR codes; the companies and tax ids on them are demo data.
+- **Supplier registry** (names and tax ids) is a fixed list in the app.
+- **Building rules** such as the building's tax id and the 5,000 TL monthly reimbursement cap are enforced in the app, not yet in the program.
+- **Invoice checks are offline:** the QR data is checked for consistency, not confirmed with the Revenue Administration (GİB).
+
+### Code written before the hackathon
+
+None. The repository's first commit is on 27 Nov 2026, the first day of the hackathon. Before that only a written plan existed (not in this repository) and the toolchain was installed.
+
 ## Known limitations
 
 - **Upgrade authority is the deployer's wallet (devnet).** The program was deployed from a single devnet key (`C4b6…bbC9`), which can still upgrade it. We kept it on purpose during the hackathon so bugs found in testing could be fixed quickly; it holds only worthless devnet SOL. Because an upgrade could change the rules, the real product hands the upgrade authority to a multisig with a timelock (e.g. [Squads](https://squads.so)) controlled by independent parties, and makes the program immutable once audited. Anyone can check the current authority on Solana Explorer.
@@ -393,14 +423,14 @@ Not done for the hackathon, listed so nobody mistakes them for done:
 - **Upgrade authority**: move it to a multisig with a timelock (e.g. Squads) or make the program immutable after an audit.
 - **Sponsor funding**: `/api/fund` is limited per IP but can still be called repeatedly from many IPs; production needs authenticated buildings and a per-building fee budget.
 
-## Design decisions & roadmap
+## Roadmap
 
 | Area | Hackathon | Next |
 |---|---|---|
 | Currency | Devnet test token **tTRY** (2 decimals, worthless) | Lira stays in the building's bank account; Solana is the tamper-proof record of votes and approved payments; payments are made through open banking |
 | Wallets | Generated demo keypairs | Embedded wallets (Privy / Web3Auth), Solana Mobile |
 | Fees | Gasless: sponsor wallet as fee payer, allow-listed co-signing | Per-building fee budget, paid from the dues |
-| Receipt authenticity | Hash + offline e-Arşiv QR checks + AI warnings | Invoice fetched from e-invoice integrator APIs by ETTN; no uploads |
+| Receipt authenticity | Hash + offline e-Arşiv QR checks (+ AI warnings when switched on) | Invoice fetched from e-invoice integrator APIs by ETTN; no uploads |
 | Bank side | Not connected (devnet token) | Open banking APIs confirm balances and transfers at the source |
 | Suppliers | Fixed demo registry with tax ids | **Propose a new supplier** by vote: name, VKN and wallet go into an on-chain registry once a majority approves |
 | Rules (building VKN, reimbursement cap) | Enforced in the app | Stored in the Apartment account and enforced by the program |
@@ -416,5 +446,9 @@ Not done for the hackathon, listed so nobody mistakes them for done:
 
 ## Tech stack
 
-Solana · Rust · Anchor 1.2.2 · SPL Token · LiteSVM · Next.js 16 · TypeScript · Tailwind · Claude vision (structured outputs) · Neon Postgres · Vercel · Docker
+Solana · Rust · Anchor 1.2.2 · SPL Token · LiteSVM · Next.js 16 · TypeScript · Tailwind · Claude vision (optional) · Neon Postgres · Vercel · Docker
+
+## Team
+
+Rojda — solo: Solana program, tests, web app, sponsor service, demo video and pitch deck.
 

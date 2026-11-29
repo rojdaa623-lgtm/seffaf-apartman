@@ -62,7 +62,7 @@ function Hero() {
       <div className="mx-auto grid max-w-6xl items-center gap-10 px-4 py-16 md:grid-cols-[1.1fr_1fr] md:py-24">
         <div>
           <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">
-            Apartment dues · Solana · AI receipts
+            Apartment dues · Solana · e-invoice checks
           </p>
           <h1 className="mt-3 text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
             &ldquo;Where did our dues go?&rdquo;
@@ -117,7 +117,7 @@ function HeroCard() {
         <p className="mt-1 font-semibold">1,440.00 tTRY → Elevator Maintenance Ltd.</p>
         <p className="text-sm text-slate-600">Monthly elevator maintenance and cable lubrication</p>
         <div className="mt-3 rounded-xl bg-violet-50 p-3 text-xs text-violet-900">
-          <b>AI read the receipt:</b> total ₺1,440 incl. ₺240 VAT · items add up · e-Invoice QR present
+          <b>e-Invoice QR checked:</b> total ₺1,440 incl. ₺240 VAT · totals add up · seller tax id valid
         </div>
         <div className="relative mt-4 h-3 overflow-hidden rounded-full bg-slate-100">
           <div className="absolute inset-y-0 left-0 w-[50%] bg-emerald-600" />
@@ -195,7 +195,7 @@ function HowItWorks() {
     ],
     [
       "The manager proposes, with the receipt",
-      "To pay a supplier, the manager opens a proposal with the invoice. Its SHA-256 fingerprint goes on-chain, the e-Arşiv QR code is checked and AI flags anything odd.",
+      "To pay a supplier, the manager opens a proposal with the invoice. Its SHA-256 fingerprint goes on-chain and the e-Arşiv QR code is checked: tax id, totals, date and whether the invoice was already used.",
     ],
     [
       "The flats vote, the program pays",
@@ -294,9 +294,13 @@ function Guarantees() {
 
 function AiSection() {
   return (
-    <Section eyebrow="AI receipt reading" title="Residents don't need to be accountants" tint>
+    <Section eyebrow="AI receipt reading (optional)" title="Residents don't need to be accountants" tint>
       <div className="grid items-start gap-8 md:grid-cols-2">
         <div className="space-y-3 text-slate-600">
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-inset ring-amber-200">
+            <b>Switched off on the public demo.</b> There the manager fills in the fields by hand. The e-Arşiv QR checks
+            and the on-chain receipt hash work without AI.
+          </p>
           <p>
             When the manager attaches a receipt, Claude extracts the vendor, date, total, VAT, line items and
             category, and writes a one-line description residents can understand.
@@ -314,7 +318,7 @@ function AiSection() {
           </p>
         </div>
         <div className="rounded-2xl border border-violet-200 bg-white p-5 text-sm">
-          <p className="font-semibold text-violet-900">What the AI read</p>
+          <p className="font-semibold text-violet-900">Example of an AI reading</p>
           <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-violet-900">
             <dt className="text-violet-600">Vendor</dt>
             <dd>Asansör Bakım Ltd. Şti.</dd>
@@ -341,7 +345,7 @@ function Comparison() {
     ["Where dues go", "Manager's personal account", "Program-owned vault, no private key"],
     ["Who decides spending", "The manager", "Majority of flats, by vote"],
     ["Records", "Editable spreadsheet", "Public, permanent Solana transactions"],
-    ["Receipts", "Paper in a drawer", "Hash on-chain + AI summary for every vote"],
+    ["Receipts", "Paper in a drawer", "Hash on-chain + e-invoice QR checks for every vote"],
     ["Checking it", "Trust the manager", "Anyone can verify on Solana Explorer"],
   ];
   return (
@@ -428,7 +432,7 @@ function Faq() {
     ],
     [
       "What do I still have to trust?",
-      "The program guarantees the money rules, and your browser re-checks every receipt file against the chain. What's left is listed openly in our README: on devnet the program can still be upgraded by its deployer (on mainnet this goes to a multisig with a timelock, then immutable), and the AI summary comes from our server.",
+      "The program guarantees the money rules, and your browser re-checks every receipt file against the chain. What's left is listed openly in our README: on devnet the program can still be upgraded by its deployer (on mainnet this goes to a multisig with a timelock, then immutable), and, where AI reading is switched on, the AI summary comes from our server.",
     ],
     [
       "Do managers have to upload documents?",
@@ -436,7 +440,7 @@ function Faq() {
     ],
     [
       "Where are receipt images stored?",
-      "Only the receipt's SHA-256 hash is on-chain. The image and AI summary are stored off-chain, keyed by that hash, so anyone can check the file wasn't changed.",
+      "Only the receipt's SHA-256 hash is on-chain. The image (and the AI summary, where AI reading is on) is stored off-chain, keyed by that hash, so anyone can check the file wasn't changed.",
     ],
   ];
   return (
