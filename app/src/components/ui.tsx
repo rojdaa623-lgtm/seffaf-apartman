@@ -116,7 +116,7 @@ export function CardHeader(props: {
 export function EmptyState({ icon, title, body }: { icon: IconName; title: string; body?: ReactNode }) {
   return (
     <div className="flex flex-col items-center px-6 py-10 text-center">
-      <span className="grid h-12 w-12 place-items-center rounded-full bg-slate-50 text-slate-400 ring-1 ring-slate-200">
+      <span className="grid h-12 w-12 place-items-center rounded-full bg-slate-50 text-slate-500 ring-1 ring-slate-200">
         <Icon name={icon} className="h-6 w-6" />
       </span>
       <p className="mt-3 text-sm font-semibold text-slate-800">{title}</p>

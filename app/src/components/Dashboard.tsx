@@ -406,9 +406,23 @@ export default function Dashboard() {
   }, [state]);
 
   // Action runner: busy state + notice + readable error
+  // One action at a time: the ref flips synchronously, so a fast double click can't start a
+  // second transaction before React re-renders the disabled buttons.
+  const busyRef = useRef(false);
+  const startBusy = useCallback((label: string) => {
+    if (busyRef.current) return false;
+    busyRef.current = true;
+    setBusy(label);
+    return true;
+  }, []);
+  const endBusy = useCallback(() => {
+    busyRef.current = false;
+    setBusy(null);
+  }, []);
+
   const run = useCallback(
     async (label: string, fn: () => Promise<string | void>, okMsg: string) => {
-      setBusy(label);
+      if (!startBusy(label)) return false;
       try {
         const sig = await fn();
         log(okMsg, "ok", sig || undefined);
@@ -418,10 +432,10 @@ export default function Dashboard() {
         log(`${label}: ${explainError(e)}`, "err");
         return false;
       } finally {
-        setBusy(null);
+        endBusy();
       }
     },
-    [log, refresh],
+    [log, refresh, startBusy, endBusy],
   );
 
   /** Connects the given account (used by the guide's "Connect as …" buttons). */
@@ -443,7 +457,7 @@ export default function Dashboard() {
   // -------------------------------------------------------------------------
 
   async function handleSetup(ownWallets: (PublicKey | undefined)[]) {
-    setBusy("Setting up demo");
+    if (!startBusy("Setting up demo")) return;
     try {
       const d = await setupDemo((msg, sig) => log(msg, sig ? "ok" : "info", sig), ownWallets);
       setDemo(d);
@@ -451,7 +465,7 @@ export default function Dashboard() {
     } catch (e) {
       log(`Setup failed: ${explainError(e)}`, "err");
     } finally {
-      setBusy(null);
+      endBusy();
     }
   }
 
@@ -676,7 +690,7 @@ export default function Dashboard() {
   async function attackWithdraw() {
     if (!demo || !state) return;
     const m = demo.manager;
-    setBusy("Attack");
+    if (!startBusy("Attack")) return;
     log("The manager tries to transfer the vault straight into their own account…", "info");
     try {
       const ata = await getOrCreateAssociatedTokenAccount(connection, m, demo.mint, m.publicKey);
@@ -686,7 +700,7 @@ export default function Dashboard() {
     } catch (e) {
       log(`Rejected ✓ The vault is owned by the program, so the manager's signature is worthless. (${explainError(e)})`, "ok");
     } finally {
-      setBusy(null);
+      endBusy();
       refresh();
     }
   }
@@ -694,7 +708,7 @@ export default function Dashboard() {
   async function attackFakeFlat() {
     if (!demo) return;
     const m = demo.manager;
-    setBusy("Attack");
+    if (!startBusy("Attack")) return;
     const fakeNo = flatCount(demo) + 1;
     log(`The manager tries to add a fake flat ${fakeNo} to gain an extra vote…`, "info");
     try {
@@ -710,7 +724,7 @@ export default function Dashboard() {
     } catch (e) {
       log(`Rejected ✓ ${explainError(e)}`, "ok");
     } finally {
-      setBusy(null);
+      endBusy();
     }
   }
 
@@ -920,7 +934,7 @@ function Header(props: {
           <>
             <span className="hidden h-6 w-px bg-slate-200 md:block" />
             <span className="hidden items-center gap-2 text-sm text-slate-600 md:flex">
-              <Icon name="home" className="h-4 w-4 text-slate-400" />
+              <Icon name="home" className="h-4 w-4 text-slate-500" />
               {buildingName}
               <Badge tone="violet">Devnet</Badge>
             </span>
@@ -1032,7 +1046,7 @@ function SetupCard({
             <li key={t} className="bg-white p-4">
               <div className="flex items-center gap-2">
                 <IconTile name={icon} tone="emerald" size="sm" />
-                <span className="text-xs font-semibold text-slate-400">0{i + 1}</span>
+                <span className="text-xs font-semibold text-slate-500">0{i + 1}</span>
               </div>
               <p className="mt-3 text-sm font-semibold text-slate-900">{t}</p>
               <p className="mt-0.5 text-xs leading-relaxed text-slate-500">{d}</p>
@@ -1199,7 +1213,7 @@ function ConnectCard(props: {
             Connect Phantom or another Solana wallet. You approve every action in it; the app pays the fees.
           </span>
         </span>
-        <Icon name="chevron" className="h-5 w-5 text-slate-400" />
+        <Icon name="chevron" className="h-5 w-5 text-slate-500" />
       </button>
     </div>
   );
@@ -1335,7 +1349,7 @@ function GuideCard(props: {
               <div className={`h-1.5 rounded-full ${done ? "bg-emerald-600" : current ? "bg-emerald-300" : "bg-slate-100"}`} />
               <p
                 className={`mt-2 flex items-center gap-1.5 truncate text-xs font-semibold ${
-                  done ? "text-emerald-700" : current ? "text-slate-900" : "text-slate-400"
+                  done ? "text-emerald-700" : current ? "text-slate-900" : "text-slate-500"
                 }`}
               >
                 {done ? <Icon name="check" className="h-3.5 w-3.5 shrink-0" /> : <span className="tabular-nums">{n}.</span>}
@@ -1377,7 +1391,7 @@ function AddressLink({ address, label }: { address: PublicKey; label?: string })
       className="inline-flex items-center gap-1 font-mono text-[13px] text-slate-700 underline decoration-slate-300 underline-offset-2 hover:text-emerald-700 hover:decoration-emerald-600"
     >
       {label ?? shortAddress(address)}
-      <Icon name="external" className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+      <Icon name="external" className="h-3.5 w-3.5 shrink-0 text-slate-500" />
     </a>
   );
 }
@@ -1761,7 +1775,7 @@ function NewPaymentCard(props: {
                   <Icon name="upload" className="h-5 w-5" />
                 </span>
                 <span className="font-medium text-slate-700">Upload receipt photo</span>
-                <span className="text-xs text-slate-400">JPG, PNG or WebP</span>
+                <span className="text-xs text-slate-500">JPG, PNG or WebP</span>
               </span>
             )}
             <input
@@ -1772,7 +1786,7 @@ function NewPaymentCard(props: {
             />
           </label>
           {hashHex && (
-            <p className="mt-2 break-all font-mono text-[10px] text-slate-400">SHA-256: {hashHex}</p>
+            <p className="mt-2 break-all font-mono text-[10px] text-slate-500">SHA-256: {hashHex}</p>
           )}
           {file && (
             <button
@@ -1863,7 +1877,7 @@ function NewPaymentCard(props: {
           >
             Add invoice and open the vote
           </Button>
-          {!hash && <p className="text-xs text-slate-400">A receipt is required to open a payment proposal.</p>}
+          {!hash && <p className="text-xs text-slate-500">A receipt is required to open a payment proposal.</p>}
           {blockedReasons.length > 0 && (
             <p className="text-xs font-medium text-red-700">Blocked: {blockedReasons.join(" · ")}</p>
           )}
@@ -2134,7 +2148,7 @@ function ProposalsList(props: {
                   <ReceiptThumb ver={a.ver} />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold tabular-nums text-slate-400">#{p.id}</span>
+                      <span className="text-xs font-semibold tabular-nums text-slate-500">#{p.id}</span>
                       <StatusBadge a={a} />
                       {a.unverified && <UnverifiedTag />}
                     </div>
@@ -2171,7 +2185,7 @@ function ProposalsList(props: {
                     <div className="flex items-baseline justify-between">
                       <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Approvals</p>
                       <p className="text-sm font-semibold tabular-nums text-slate-900">
-                        {p.yes} <span className="font-normal text-slate-400">/ {state.threshold}</span>
+                        {p.yes} <span className="font-normal text-slate-500">/ {state.threshold}</span>
                       </p>
                     </div>
                     <div className="mt-2">
@@ -2228,7 +2242,7 @@ function ProposalsList(props: {
                       <button
                         onClick={() => onCancel(p)}
                         disabled={!!busy}
-                        className="mt-3 text-xs font-medium text-slate-400 hover:text-red-600 disabled:opacity-40"
+                        className="mt-3 text-xs font-medium text-slate-500 hover:text-red-600 disabled:opacity-40"
                       >
                         Withdraw this proposal
                       </button>
@@ -2256,14 +2270,14 @@ function ProposalsList(props: {
                   aria-label={`Details of proposal #${p.id}`}
                   className="flex w-full flex-wrap items-center gap-3 px-5 py-3.5 text-left transition hover:bg-slate-50"
                 >
-                  <span className="text-xs font-semibold tabular-nums text-slate-400">#{p.id}</span>
+                  <span className="text-xs font-semibold tabular-nums text-slate-500">#{p.id}</span>
                   <StatusBadge a={a} />
                   {a.unverified && <UnverifiedTag />}
                   <span className="min-w-0 flex-1 truncate text-sm font-medium text-slate-900">{title(p)}</span>
                   <span className="text-xs tabular-nums text-slate-500">
                     {p.yes} Yes · {p.no} No · {a.notVoted} not voted
                   </span>
-                  <Icon name="chevron" className={`h-4 w-4 text-slate-400 transition ${isOpen ? "rotate-90" : ""}`} />
+                  <Icon name="chevron" className={`h-4 w-4 text-slate-500 transition ${isOpen ? "rotate-90" : ""}`} />
                 </button>
                 {isOpen && (
                   <div className="px-5 pb-4">
@@ -2463,7 +2477,7 @@ function EInvoiceBadge({ checks }: { checks: Check[] | null }) {
 
 /** Shows whether this browser verified the proposal's receipt file against the on-chain hash. */
 function ReceiptVerification({ ver, hash, active }: { ver?: VerifiedReceipt; hash: string; active: boolean }) {
-  const fingerprint = <span className="font-mono text-[10px] text-slate-400">SHA-256 {hash.slice(0, 16)}…</span>;
+  const fingerprint = <span className="font-mono text-[10px] text-slate-500">SHA-256 {hash.slice(0, 16)}…</span>;
   if (!ver)
     return <p className="mt-1 text-xs text-slate-500">Verifying the receipt file against its recorded fingerprint… {fingerprint}</p>;
   if (ver.status === "verified")
@@ -2609,7 +2623,7 @@ function Notice({ notice, busy, onClose }: { notice: LogEntry | null; busy: stri
           )}
         </span>
         {!busy && (
-          <button onClick={onClose} className="shrink-0 text-slate-400 hover:text-slate-700" aria-label="Dismiss">
+          <button onClick={onClose} className="shrink-0 text-slate-500 hover:text-slate-700" aria-label="Dismiss">
             <Icon name="x" className="h-4 w-4" />
           </button>
         )}

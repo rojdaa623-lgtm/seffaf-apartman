@@ -12,10 +12,30 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+const description =
+  "Apartment dues in a shared Solana vault that no single person can open. Money moves only when a majority of flats approves a receipt-backed proposal; AI reads the receipts.";
+
 export const metadata: Metadata = {
-  title: "Şeffaf Apartman · Transparent apartment dues on Solana",
-  description:
-    "Apartment dues in a shared Solana vault that no single person can open. Money moves only when a majority of flats approves a receipt-backed proposal; AI reads the receipts.",
+  metadataBase: new URL("https://seffaf-apartman.vercel.app"),
+  title: {
+    default: "Şeffaf Apartman · Transparent apartment dues on Solana",
+    template: "%s · Şeffaf Apartman",
+  },
+  description,
+  applicationName: "Şeffaf Apartman",
+  openGraph: {
+    type: "website",
+    siteName: "Şeffaf Apartman",
+    title: "Şeffaf Apartman · Transparent apartment dues on Solana",
+    description,
+    url: "/",
+    locale: "en_US",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Şeffaf Apartman · Transparent apartment dues on Solana",
+    description,
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import ClientRoot from "@/components/ClientRoot";
 
 export const metadata: Metadata = {
-  title: "Live demo · Şeffaf Apartman",
+  title: "Live demo",
   description: "Connect as the manager or a resident of a demo building on Solana devnet.",
 };
 

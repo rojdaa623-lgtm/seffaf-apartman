@@ -10,3 +10,14 @@ body {
   color: #0f172a;
   font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
 }
+
+/* Keyboard focus is always visible, in the brand colour (accessibility). */
+:where(a, button, input, select, textarea, summary, [role="button"], [role="menuitem"]):focus-visible {
+  outline: 2px solid #047857;
+  outline-offset: 2px;
+}
+
+::selection {
+  background: #a7f3d0;
+  color: #064e3b;
+}

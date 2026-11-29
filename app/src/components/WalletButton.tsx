@@ -256,7 +256,7 @@ export default function WalletButton(props: {
               <h2 id="wallet-picker-title" className="text-lg font-bold">
                 Connect
               </h2>
-              <button onClick={() => setPickerOpen(false)} aria-label="Close" className="text-xl leading-none text-slate-400 hover:text-slate-700">
+              <button onClick={() => setPickerOpen(false)} aria-label="Close" className="text-xl leading-none text-slate-500 hover:text-slate-700">
                 ×
               </button>
             </div>
