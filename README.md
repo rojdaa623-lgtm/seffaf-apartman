@@ -15,7 +15,7 @@
 | Program (devnet) | [`GdXMRqP1fFbgaLWX7a9pmXtZJvumWGK6vngRn2B5U9UV`](https://explorer.solana.com/address/GdXMRqP1fFbgaLWX7a9pmXtZJvumWGK6vngRn2B5U9UV?cluster=devnet) |
 | Vault address | One per building: the token account at PDA `["vault", apartment]`. Each demo setup creates a new building, so the demo shows its vault address (with an Explorer link) in the *Shared vault* panel |
 | Pitch deck | [docs/Seffaf-Apartman-Pitch-EN.pdf](docs/Seffaf-Apartman-Pitch-EN.pdf) |
-| Demo video | `TODO: link` |
+| Demo video | https://youtu.be/MWb2mLrNw9E |
 
 ---
 
